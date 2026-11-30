@@ -5,11 +5,11 @@
 
 | Поле | Claude Code | Codex |
 |---|---|---|
-| `Thinking` (сводка размышлений в `Block.Thinking`) | `--thinking-display summarized`. Без него блоки размышлений приходят с пустым текстом и подписью. Настройка `showThinkingSummaries` в `-p` оставляет их пустыми. `highlights` работает только в сессиях на серверах Anthropic: в остальных CLI откатывается к `omitted` | `-c model_reasoning_summary="detailed"`. Без него `codex exec` не выдаёт элементов `reasoning`. `show_raw_agent_reasoning` на моделях OpenAI ничего не меняет. Сводки gpt-5.6-terra — одни заголовки, даже с `detailed` |
-| `Subagents` (агент может запускать субагентов; их события несут `Event.Parent`) | Выключено: `Agent` и `Task` в `--disallowedTools`. Включено: их там нет и добавлен `--forward-subagent-text`, иначе сообщения субагента несут только `tool_use` и `tool_result`. У сообщений субагента `parent_tool_use_id` — ID вызова `Agent`; события `system/task_*` несут его как `tool_use_id`. `result.modelUsage` и `total_cost_usd` уже включают субагентов | `-c agents.enabled=false\|true`. `--disable multi_agent` запуск субагентов НЕ останавливает: codex работает на multi_agent v2 в любом случае. На v2 `exec --json` не выдаёт ни элемента запуска, ни событий субагента, только `collab_tool_call` `wait` с пустым `receiver_thread_ids` (openai/codex#34919). Каждый субагент пишет свой журнал `rollout-*-<thread>.jsonl`; журнал родителя ссылается на него элементом `event_msg` `SubAgentActivity.agent_thread_id`. Расход в `turn.completed` без субагентов |
+| `Thinking` | `showThinkingSummaries` оставляет пустые блоки в `-p`; `highlights` вне Anthropic откатывается к `omitted`. | `show_raw_agent_reasoning` не меняет ответ OpenAI. На gpt-5.6-terra `detailed` даёт только заголовки. |
+| `Subagents` | Без `--forward-subagent-text` видны только tool events; `result.modelUsage` включает дочерние запуски. | `--disable multi_agent` не выключает v2. `exec --json` не даёт дочерние события, ищи их в связанных rollout. Расход `turn.completed` их не включает. |
 
 ## Как измерить поле
 
-- Сравнивай одно поле потока между вариантами (длина текста блока размышлений, число элементов `reasoning`), а не ответ. Простое задание размышлений не вызывает (адаптивное мышление их пропускает): бери короткую головоломку на усилии `high`.
+- Мерь поле потока. Для `Thinking` бери задачу, вызывающую размышление: простую задачу adaptive thinking может пропустить.
 - Для поля, которое выдаёт или отнимает инструмент, проси модель им воспользоваться и ответить контрольным словом (`NO-SUBAGENTS`), когда не может. Запрещающие флаги драйвера проверяй так же, прежде чем полагаться: флаг функции CLI может оставить инструмент досягаемым через более новую реализацию.
 - Если в потоке нет нужного (события субагентов, расход по запросам), читай журналы сессий CLI (codex `CODEX_HOME/sessions/**/rollout-*.jsonl`, claude `projects/*/<сессия>.jsonl`) того же запуска.
