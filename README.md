@@ -161,7 +161,9 @@ err := g.Wait()
 make go   # gofmt, go vet, тесты
 ```
 
-Устройство пакетов — [ADR 1](docs/adr/0001-packages-and-api.md).
+Устройство пакетов — [ADR 1](docs/adr/0001-packages-and-api.md). Подключение сервиса —
+[docs/porting-a-service.md](docs/porting-a-service.md), отображение полей `Args` на флаги CLI —
+[docs/driver-cli-mappings.md](docs/driver-cli-mappings.md).
 
 ## Лицензия
 
