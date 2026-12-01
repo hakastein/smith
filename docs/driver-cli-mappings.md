@@ -6,7 +6,7 @@
 | Поле | Claude Code | Codex |
 |---|---|---|
 | `Thinking` | `showThinkingSummaries` оставляет пустые блоки в `-p`; `highlights` вне Anthropic откатывается к `omitted`. | `show_raw_agent_reasoning` не меняет ответ OpenAI. На gpt-5.6-terra `detailed` даёт только заголовки. |
-| `Subagents` | Без `--forward-subagent-text` видны только tool events; `result.modelUsage` включает дочерние запуски. | Фактическое действие `--disable multi_agent` измеряй на целевой версии; дочерние события и их расход читай в связанных rollout. |
+| `Subagents` | Для текста субагентов укажи `--forward-subagent-text`, для их расхода — `result.modelUsage`. | Фактическое действие `--disable multi_agent` измеряй на целевой версии; дочерние события и их расход читай в связанных rollout. |
 
 ## Как измерить поле
 
