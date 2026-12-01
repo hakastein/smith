@@ -6,10 +6,10 @@
 | Поле | Claude Code | Codex |
 |---|---|---|
 | `Thinking` | `showThinkingSummaries` оставляет пустые блоки в `-p`; `highlights` вне Anthropic откатывается к `omitted`. | `show_raw_agent_reasoning` не меняет ответ OpenAI. На gpt-5.6-terra `detailed` даёт только заголовки. |
-| `Subagents` | Без `--forward-subagent-text` видны только tool events; `result.modelUsage` включает дочерние запуски. | `--disable multi_agent` не выключает v2. `exec --json` не даёт дочерние события, ищи их в связанных rollout. Расход `turn.completed` их не включает. |
+| `Subagents` | Без `--forward-subagent-text` видны только tool events; `result.modelUsage` включает дочерние запуски. | Фактическое действие `--disable multi_agent` измеряй на целевой версии; дочерние события и их расход читай в связанных rollout. |
 
 ## Как измерить поле
 
 - Мерь поле потока. Для `Thinking` бери задачу, вызывающую размышление: простую задачу adaptive thinking может пропустить.
 - Для поля, которое выдаёт или отнимает инструмент, проси модель им воспользоваться и ответить контрольным словом (`NO-SUBAGENTS`), когда не может. Запрещающие флаги драйвера проверяй так же, прежде чем полагаться: флаг функции CLI может оставить инструмент досягаемым через более новую реализацию.
-- События субагентов и пошаговый расход читай в журналах сессий CLI (codex `CODEX_HOME/sessions/**/rollout-*.jsonl`, claude `projects/*/<сессия>.jsonl`) того же запуска.
+- Когда для сравнения нужна детализация сверх потока (события субагентов, расход по запросам), читай журналы сессий CLI (codex `CODEX_HOME/sessions/**/rollout-*.jsonl`, claude `projects/*/<сессия>.jsonl`) того же запуска.
