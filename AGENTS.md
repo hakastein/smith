@@ -13,7 +13,7 @@
   работоспособность драйверов проверяется живыми прогонами.
 - Внешние команды запускаются через `agent.Group`: своя группа процессов, отмена убивает группу.
 - `make go` — gofmt, vet и тесты — зелёный перед каждым коммитом.
-- Новое поле `drivers.Args` проведи через оба пути Codex.
-- Пока потомок держит stdout открытым, этап не завершится.
-- Пределы редакции секретов — [`docs/secret-redaction.md`](docs/secret-redaction.md).
-- Подключение сервиса — [`docs/porting-a-service.md`](docs/porting-a-service.md).
+- Драйвер codex собирает аргументы CLI в двух функциях `drivers/codex/codex.go`: `sandboxed` (строгая песочница) и
+  `command` (`Sandbox.ReadOnlyCLI`). Новое поле `drivers.Args` отображай в обеих, иначе один из режимов молча его
+  проигнорирует.
+- Какие записи секретов `redact.Secrets` не вымарывает — [`docs/secret-redaction.md`](docs/secret-redaction.md).
