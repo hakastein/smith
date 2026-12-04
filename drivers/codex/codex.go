@@ -54,6 +54,7 @@ type price struct{ input, cached, cacheWrite, output float64 }
 var codexPrices = map[string]price{
 	"gpt-6.1-sol":   {2, 0.1, 2.5, 10},
 	"gpt-6.2-sol":   {2, 0.1, 2.5, 10},
+	"gpt-6.2-astra": {8, 0.4, 10, 40},
 	"gpt-6.1-terra": {1, 0.05, 1.25, 5},
 }
 
