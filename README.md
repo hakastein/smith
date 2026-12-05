@@ -17,6 +17,8 @@ smith запускает CLI агента в песочнице, выдаёт е
 - **Учёт расхода.** Токены по моделям, размер контекста, цена запуска и лимиты подписки.
 - **Управляемый жизненный цикл.** Отмена контекста или таймаут завершают всю группу процессов агента; события
   запуска идут в ваш `*slog.Logger` и в ваш поток.
+- **Этапы волнами по плану.** Этапы, их скиллы, модели и порядок описываются данными, а прогон волн с отменой
+  соседей и ведущим этапом даёт `stages`.
 - **Параллельные запуски на общем кэше промпта.** Можно дождаться, когда модель начала отвечать первому запуску, и
   стартовать остальные на прогретом кэше.
 
@@ -154,6 +156,50 @@ err := g.Wait()
 ```
 
 Общий префикс дают одинаковые `SystemPromptFile` и начало `Prompt`.
+
+## Этапы волнами
+
+`stages.Plan` описывает этапы данными: волны по порядку, в волне — этапы, которые идут одновременно, у этапа — скиллы,
+ступень на лестнице моделей драйвера и команды агента. У типов есть теги `json` и `yaml`; файл плана читает
+потребитель.
+
+```yaml
+driver: codex
+levels:
+  codex:
+    - {model: example-small, effort: low}
+    - {model: example-large, effort: medium}
+waves:
+  - lead: true
+    stages:
+      - {name: search-docs, level: 1, skills: {always: [searching-docs]}}
+      - {name: search-code, level: 2, skills: {always: [searching-code]}, allow: [rg]}
+  - stages:
+      - {name: answer, level: 2, skills: {always: [writing-answers]}}
+```
+
+`stages.Run` проходит волны, а работу этапа делает `Hooks.Run` потребителя; `ds` — драйверы из `drivers.New`:
+
+```go
+if err := plan.Check(); err != nil {
+	return err
+}
+results, err := stages.Run(ctx, plan, stages.Hooks[string]{
+	Run: func(ctx context.Context, s stages.Stage, done map[string]string, ready func()) (string, error) {
+		t := agent.NewTelemetry(s.Name, nil, nil, dir, stream, logger)
+		go func() { <-t.Responding(); ready() }()
+		l := plan.LevelOf(s)
+		out, err := ds[plan.DriverOf(s)].Run(ctx, drivers.Args{Name: s.Name, Model: l.Model, Effort: l.Effort,
+			Prompt: task(s, done), Skills: append(s.Skills.Always, s.Skills.OnDemand...), Allow: s.Allow}, t)
+		// …
+	},
+})
+```
+
+Ошибка этапа отменяет этапы волны после него: `context.Cause` их контекста — `*stages.Canceled`. Этапы до него доходят
+до конца, и `Run` отдаёт `*stages.Failed` первого по порядку этапа с ошибкой. `Hooks.Skip` пропускает этап по
+результатам прошлых волн, `Hooks.Redo` повторяет его после волны, когда результаты соседей меняют его вход. С
+`lead: true` остальные этапы волны начинаются, когда первый позвал `ready` или закончился.
 
 ## Разработка
 
