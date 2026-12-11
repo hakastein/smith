@@ -5,13 +5,18 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"al.essio.dev/pkg/shellescape"
 
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
@@ -67,21 +72,153 @@ func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
 		token: token}, nil
 }
 
-// Run запускает agy по ACP. Цены нет: расход подписки agy не называет.
-// shortcut: журнал сессии agy — база SQLite, а вымарывание секретов идёт по тексту и испортило бы её: SessionDir
-// не сохраняется. Сохранять копией без вымарывания, если продолжение сессий понадобится.
 func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*agent.Outcome, error) {
 	cmd, err := c.command(a)
 	if err != nil {
 		return nil, err
 	}
-	return acp.Run(ctx, cmd, t, acp.Options{Cwd: a.Cwd, Model: a.Model, Effort: a.Effort, Thinking: a.Thinking,
-		Prompt: a.Prompt, Schema: a.Schema, Allow: a.Allow, Command: commandLine, Status: apiStatus}), nil
+	out := acp.Run(ctx, cmd, t, acp.Options{Cwd: a.Cwd, Model: a.Model, Effort: a.Effort, Thinking: a.Thinking,
+		Prompt: a.Prompt, Schema: a.Schema, Allow: a.Allow, Command: commandLine, Status: apiStatus,
+		Spawn: "invoke_subagent", Child: child})
+	if out.Result != nil {
+		out.Cost = cost(out.Usage)
+		out.Result.Cost = out.Cost
+	}
+	if out.Limits, err = c.limits(ctx, cmd, a.Model); err != nil {
+		t.Logger().Warn("лимиты подписки не прочитаны", "err", err)
+	}
+	if id := sessionID(out); a.SessionDir != "" && id != "" {
+		if out.Resume, err = c.keepSession(a, id); err != nil {
+			t.Logger().Warn("сессия не сохранена", "err", err)
+		}
+	}
+	return out, nil
 }
+
+type price struct{ input, cached, output float64 }
+
+// Долларов за миллион токенов; размышления входят в выход. Модели без цены — `$?` в отчёте.
+var prices = map[string]price{
+	"gemini-4-neon":     {3, 0.15, 15},
+	"gemini-4-carbon":   {4, 0.2, 20},
+	"gemini-4-hydrogen": {1.5, 0.075, 7.5},
+}
+
+var levelSuffix = regexp.MustCompile(`-(low|medium|high|xhigh|max)$`)
+
+func cost(usage map[string]agent.Usage) *float64 {
+	total := 0.0
+	for model, u := range usage {
+		p, ok := prices[levelSuffix.ReplaceAllString(model, "")]
+		if !ok {
+			return nil
+		}
+		total += (float64(u.InputTokens+u.CacheCreationInputTokens)*p.input + float64(u.CacheReadInputTokens)*p.cached +
+			float64(u.OutputTokens)*p.output) / 1e6
+	}
+	return &total
+}
+
+type usageReport struct {
+	Command struct {
+		Data struct {
+			Groups []struct {
+				Buckets []struct {
+					ID                string   `json:"id"`
+					Window            string   `json:"window"`
+					RemainingFraction *float64 `json:"remaining_fraction"`
+					ResetTime         string   `json:"reset_time"`
+				} `json:"buckets"`
+			} `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+var usageWindows = map[string]string{"5h": "five_hour", "weekly": "seven_day"}
+
+func (c *Driver) limits(ctx context.Context, run agent.Command, model string) (*agent.Limits, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, run.Path, append(slices.Clone(c.settings.Args), "usage", "--json")...)
+	cmd.Env = run.Env
+	agent.Group(cmd)
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var report usageReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		return nil, err
+	}
+	group := "3p-"
+	if strings.HasPrefix(model, "gemini-") {
+		group = "gemini-"
+	}
+	status := "allowed"
+	out := &agent.Limits{Status: &status, Windows: map[string]agent.Window{}}
+	for _, g := range report.Command.Data.Groups {
+		for _, b := range g.Buckets {
+			name, ok := usageWindows[b.Window]
+			if !ok || !strings.HasPrefix(b.ID, group) || b.RemainingFraction == nil {
+				continue
+			}
+			w := agent.Window{UsedPercent: (1 - *b.RemainingFraction) * 100}
+			if at, err := time.Parse(time.RFC3339, b.ResetTime); err == nil {
+				unix := at.Unix()
+				w.ResetsAt = &unix
+			}
+			if *b.RemainingFraction <= 0 {
+				status = "rejected"
+			}
+			out.Windows[name] = w
+		}
+	}
+	if len(out.Windows) == 0 {
+		return nil, errors.New("в отчёте agy usage нет окон группы " + group)
+	}
+	return out, nil
+}
+
+func sessionID(o *agent.Outcome) string {
+	for _, e := range o.Events {
+		if e.Session != nil {
+			return e.Session.ID
+		}
+	}
+	return ""
+}
+
+func (c *Driver) keepSession(a drivers.Args, id string) (string, error) {
+	from, to := filepath.Join(cliDir(c.home(a)), "conversations"), cliDir(a.SessionDir)
+	for _, suffix := range []string{".db", ".db-wal", ".db-shm"} {
+		if err := launch.KeepMasked(filepath.Join(from, id+suffix), filepath.Join(to, "conversations", id+suffix)); err != nil {
+			return "", err
+		}
+	}
+	token := filepath.Join(to, tokenFile)
+	if err := writeJSON(filepath.Join(to, "settings.json"), c.settingsOf(a, a.SessionDir, token)); err != nil {
+		return "", err
+	}
+	auth := ""
+	if launch.Exists(c.token) {
+		auth = "ln -sf " + shellescape.Quote(c.token) + " " + shellescape.Quote(token) + " && "
+	}
+	command := auth + "HOME=" + shellescape.Quote(a.SessionDir) + " AGY_CLI_DISABLE_AUTO_UPDATE=true " + c.settings.Bin +
+		" --conversation " + id
+	if a.Model != "" {
+		command += " --model " + shellescape.Quote(a.Model)
+	}
+	if a.Effort != "" {
+		command += " --effort " + shellescape.Quote(a.Effort)
+	}
+	return command + " -p", nil
+}
+
+func (c *Driver) home(a drivers.Args) string { return filepath.Join(c.tmp, "antigravity-"+a.Name) }
 
 // Свой HOME: agy берёт настройки, скиллы, правила, агентов, хуки и MCP пользователя из ~/.gemini.
 func (c *Driver) command(a drivers.Args) (agent.Command, error) {
-	home := filepath.Join(c.tmp, "antigravity-"+a.Name)
+	home := c.home(a)
 	cli, config := cliDir(home), filepath.Join(home, ".gemini", "config")
 	for _, dir := range []string{cli, filepath.Join(config, "agents")} {
 		if err := os.MkdirAll(dir, 0o777); err != nil {
@@ -214,6 +351,14 @@ func writeJSON(path string, value any) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o600)
+}
+
+func child(callID string) string {
+	conversation, _, ok := strings.Cut(callID, ":")
+	if !ok {
+		return ""
+	}
+	return conversation
 }
 
 func commandLine(raw json.RawMessage) string {

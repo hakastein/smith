@@ -32,7 +32,11 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 		if tc.Name != nil {
 			name = *tc.Name
 		}
-		c.tally.Add(&agent.Event{Raw: raw, Kind: "tool_call", Turn: &agent.Turn{
+		parent := c.parent(string(tc.ToolCallId))
+		if name == c.o.Spawn && c.o.Spawn != "" {
+			c.spawns = append(c.spawns, string(tc.ToolCallId))
+		}
+		c.tally.Add(&agent.Event{Raw: raw, Kind: "tool_call", Parent: parent, Turn: &agent.Turn{
 			Blocks: []agent.Block{{Call: c.call(string(tc.ToolCallId), name, tc.Kind, tc.RawInput, tc.Locations)}}}})
 	case u.ToolCallUpdate != nil:
 		tc := u.ToolCallUpdate
@@ -43,7 +47,7 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 		content, _ := tc.Content.Value()
 		output, _ := tc.RawOutput.Value()
 		failed := status == acp.ToolCallStatusFailed
-		c.tally.Add(&agent.Event{Raw: raw, Kind: "tool_call_update", Failed: failed,
+		c.tally.Add(&agent.Event{Raw: raw, Kind: "tool_call_update", Failed: failed, Parent: c.parent(string(tc.ToolCallId)),
 			Replies: []agent.Reply{{CallID: string(tc.ToolCallId), Text: replyText(content, output), IsError: failed}}})
 	case u.UsageUpdate != nil:
 		c.context = u.UsageUpdate.Used
@@ -70,6 +74,26 @@ func (c *client) chunk(raw []byte, id *acp.MessageId, to *strings.Builder, conte
 	if content.Text != nil {
 		to.WriteString(content.Text.Text)
 	}
+}
+
+func (c *client) parent(callID string) string {
+	if c.o.Child == nil {
+		return ""
+	}
+	child := c.o.Child(callID)
+	if child == "" {
+		return ""
+	}
+	if c.parents == nil {
+		c.parents = map[string]string{}
+	}
+	if _, ok := c.parents[child]; !ok {
+		c.parents[child] = child
+		if len(c.spawns) > 0 {
+			c.parents[child], c.spawns = c.spawns[0], c.spawns[1:]
+		}
+	}
+	return c.parents[child]
 }
 
 func (c *client) flush() {
@@ -189,7 +213,10 @@ func (c *client) RequestPermission(_ context.Context, r acp.RequestPermissionReq
 		verdict = "разрешён"
 		wanted = []acp.PermissionOptionKind{acp.PermissionOptionKindAllowOnce, acp.PermissionOptionKindAllowAlways}
 	}
-	c.add(&agent.Event{Kind: "permission", Note: "запрос прав " + verdict + ": " + cmp.Or(command, title, string(kind))})
+	c.mu.Lock()
+	c.tally.Add(&agent.Event{Kind: "permission", Parent: c.parent(string(r.ToolCall.ToolCallId)),
+		Note: "запрос прав " + verdict + ": " + cmp.Or(command, title, string(kind))})
+	c.mu.Unlock()
 	for _, want := range wanted {
 		for _, option := range r.Options {
 			if option.Kind == want {

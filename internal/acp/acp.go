@@ -35,6 +35,10 @@ type Options struct {
 	Command func(raw json.RawMessage) string
 	// Status — код ответа API по тексту ошибки агента; nil — не распознаётся.
 	Status func(text string) *int
+	// Spawn — инструмент, которым агент запускает субагента; Child — субагент, чей это вызов, по его ID; "" —
+	// вызов самого агента. Субагент привязывается к самому раннему вызову Spawn без субагента.
+	Spawn string
+	Child func(callID string) string
 }
 
 // schemaAttempts — сколько раз агент отвечает на задание со схемой, прежде чем запуск сорвётся.
@@ -96,6 +100,8 @@ type client struct {
 	answer   string
 	context  int64
 	cost     *float64
+	spawns   []string
+	parents  map[string]string
 }
 
 func (c *client) add(e *agent.Event) {

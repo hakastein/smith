@@ -63,3 +63,20 @@ func Secrets(s string) string {
 	}
 	return s
 }
+
+// Длина маски равна длине секрета в байтах: смещения в двоичном файле (SQLite) не сдвигаются.
+func Mask(data []byte) []byte {
+	out := bytes.Clone(data)
+	for _, value := range secrets() {
+		mask := bytes.Repeat([]byte("*"), len(value))
+		for i := 0; ; {
+			j := bytes.Index(out[i:], []byte(value))
+			if j < 0 {
+				break
+			}
+			copy(out[i+j:], mask)
+			i += j + len(value)
+		}
+	}
+	return out
+}
