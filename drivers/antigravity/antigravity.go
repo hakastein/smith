@@ -22,6 +22,7 @@ import (
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/internal/acp"
 	"github.com/hakastein/smith/internal/launch"
+	"github.com/hakastein/smith/internal/prices"
 )
 
 func init() {
@@ -81,7 +82,7 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 		Prompt: a.Prompt, Schema: a.Schema, Allow: a.Allow, Command: commandLine, Status: apiStatus,
 		Spawn: "invoke_subagent", Child: child})
 	if out.Result != nil {
-		out.Cost = cost(out.Usage)
+		out.Cost = prices.Total(out.Usage, c.settings.Prices, baseModel)
 		out.Result.Cost = out.Cost
 	}
 	if out.Limits, err = c.limits(ctx, cmd, a.Model); err != nil {
@@ -95,29 +96,10 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	return out, nil
 }
 
-type price struct{ input, cached, output float64 }
-
-// Долларов за миллион токенов; размышления входят в выход. Модели без цены — `$?` в отчёте.
-var prices = map[string]price{
-	"gemini-4-neon":     {3, 0.15, 15},
-	"gemini-4-carbon":   {4, 0.2, 20},
-	"gemini-4-hydrogen": {1.5, 0.075, 7.5},
-}
-
+// Суффикс уровня размышлений agy не меняет цену, поэтому для тарифа он отбрасывается.
 var levelSuffix = regexp.MustCompile(`-(low|medium|high|xhigh|max)$`)
 
-func cost(usage map[string]agent.Usage) *float64 {
-	total := 0.0
-	for model, u := range usage {
-		p, ok := prices[levelSuffix.ReplaceAllString(model, "")]
-		if !ok {
-			return nil
-		}
-		total += (float64(u.InputTokens+u.CacheCreationInputTokens)*p.input + float64(u.CacheReadInputTokens)*p.cached +
-			float64(u.OutputTokens)*p.output) / 1e6
-	}
-	return &total
-}
+func baseModel(model string) string { return levelSuffix.ReplaceAllString(model, "") }
 
 type usageReport struct {
 	Command struct {

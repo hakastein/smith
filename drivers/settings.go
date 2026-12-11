@@ -7,4 +7,6 @@ type Settings struct {
 	Env  [][2]string // переменные сверх белого списка, по порядку
 	// Readable — каталоги, открытые строгой песочнице всегда: сам драйвер и его рантайм.
 	Readable []string
+	// Переопределяют цены из справочника smith.
+	Prices map[string]Price
 }

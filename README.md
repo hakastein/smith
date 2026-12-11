@@ -83,9 +83,11 @@ answer := out.Result.Text
 
 `Outcome` содержит `OK` и `Reason`, ответ `Result`, события `Events`, расход `Usage` по моделям, `ContextTokens`,
 цену `Cost` (`nil`, если цена модели неизвестна) и команду `Resume` для продолжения сессии, если задан `SessionDir`.
-Цену запуска Antigravity smith считает по его токенам и [ценам Gemini API](https://aistudio.google.com/docs/pricing),
-тариф Standard; у моделей без цены там `Cost` — `nil`. Лимиты подписки Antigravity — окна квоты группы моделей
-запуска из `agy usage`.
+Claude Code называет цену сам. У остальных драйверов цену по токенам считает smith: цены моделей берутся из
+`Settings.Prices` драйвера, а без них — из справочника `internal/prices`. Справочник — снимок цен
+[LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) для чат-моделей OpenAI,
+Anthropic и Google, его обновляет `make prices`. Лимиты подписки Antigravity — окна квоты группы моделей запуска из
+`agy usage`.
 
 `Args.Thinking` включает сводку размышлений модели: она приходит в `Block.Thinking` событий хода, без него размышлений
 в потоке нет.
@@ -172,7 +174,7 @@ d, err := drivers.Get("acp").New(drivers.Settings{Bin: "agy", Args: []string{"ac
 - Запросы прав решает smith: чтение и поиск разрешены, команда — если она из `Allow` и без операторов оболочки, прочее
   отклоняется.
 - JSON Schema ответа проверяет smith: схема идёт в задание, ответ сверяется с ней, и агент получает до трёх попыток.
-- Цена — из `usage_update` агента в долларах; без неё `Cost` — `nil`.
+- Цена — из `usage_update` агента в долларах, без неё — по токенам и ценам моделей.
 - Если ход кончился без итогового ответа, smith один раз просит агента продолжить.
 
 ## Параллельные запуски
