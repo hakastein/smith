@@ -149,6 +149,8 @@ func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
 		// Кэш промпта на 5 минут вместо часа: запись стоит 1.25 базовой цены
 		// вместо 2, а ходы агента идут с паузой в секунды.
 		"FORCE_PROMPT_CACHING_5M=1",
+		// Версию бинарника задаёт окружение запуска.
+		"DISABLE_AUTOUPDATER=1",
 		"CLAUDE_CONFIG_DIR="+configDir,
 	)
 	return &Driver{settings: settings, env: env, runSkills: setup.RunSkills, tmp: setup.Tmp, configDir: configDir,
@@ -263,7 +265,7 @@ func (c *Driver) command(a drivers.Args) (agent.Command, error) {
 		argv = append(argv, "--json-schema", string(schema))
 	}
 	argv = append(argv, "--output-format", "stream-json", "--include-partial-messages", "--verbose")
-	return agent.Command{Path: c.settings.Bin, Argv: argv, Env: append(slices.Clone(c.env), a.StageEnv()...), Dir: a.Cwd, Input: a.Prompt,
+	return agent.Command{Path: c.settings.Bin, Argv: append(slices.Clone(c.settings.Args), argv...), Env: append(slices.Clone(c.env), a.StageEnv()...), Dir: a.Cwd, Input: a.Prompt,
 		Timeout: a.Timeout}, nil
 }
 

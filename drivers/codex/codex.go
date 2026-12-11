@@ -33,6 +33,9 @@ var codexAuth = []string{"CODEX_API_KEY", "OPENAI_API_KEY"}
 
 const rulesFile = "smith.rules"
 
+// Версию бинарника задаёт окружение запуска.
+const noUpdateCheck = "check_for_update_on_startup=false"
+
 // thinkingSummary включает сводку размышлений: без неё codex exec элементов reasoning не шлёт.
 const thinkingSummary = `model_reasoning_summary="detailed"`
 
@@ -459,6 +462,7 @@ func (c *Driver) sandboxed(a drivers.Args) (agent.Command, error) {
 		"-c", "permissions.smith.filesystem={" + strings.Join(readable, ", ") + "}",
 		"-c", "permissions.smith.network={enabled = true, dangerously_allow_all_unix_sockets = true}",
 		"-c", `approval_policy="never"`, "-c", "allow_login_shell=false", "-c", "project_doc_max_bytes=0", "-c", subagents(a),
+		"-c", noUpdateCheck,
 	}
 	// shortcut: текст идёт одним аргументом -c, а он в Linux не длиннее 128 КиБ; общий CODEX_HOME не даёт положить
 	// его в config.toml запуска — искать иной путь, если системный промпт строгого этапа упрётся в предел.
@@ -486,7 +490,7 @@ func (c *Driver) sandboxed(a drivers.Args) (agent.Command, error) {
 		argv = append(argv, "--disable", f)
 	}
 	argv = append(argv, "-")
-	return agent.Command{Path: c.settings.Bin, Argv: argv, Env: append(append(slices.Clone(c.env), a.StageEnv()...), "HOME="+home, "CODEX_HOME="+c.codexHome()),
+	return agent.Command{Path: c.settings.Bin, Argv: append(slices.Clone(c.settings.Args), argv...), Env: append(append(slices.Clone(c.env), a.StageEnv()...), "HOME="+home, "CODEX_HOME="+c.codexHome()),
 		Dir: a.Cwd, Input: a.Prompt, Timeout: a.Timeout}, nil
 }
 
@@ -621,7 +625,7 @@ func (c *Driver) command(a drivers.Args) (agent.Command, error) {
 	}
 	argv := []string{"exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-c", "skills.bundled.enabled=false",
 		"-m", model, "-c", "model_reasoning_effort=" + quoteTOML(effort), "-c", `approval_policy="never"`,
-		"-c", subagents(a)}
+		"-c", subagents(a), "-c", noUpdateCheck}
 	if !a.ProjectInstructions {
 		argv = append(argv, "-c", "project_doc_max_bytes=0")
 	}
@@ -633,5 +637,5 @@ func (c *Driver) command(a drivers.Args) (agent.Command, error) {
 	}
 	argv = append(argv, "-")
 	env := append(append(slices.Clone(c.env), a.StageEnv()...), "HOME="+home, "CODEX_HOME="+codexHome)
-	return agent.Command{Path: c.settings.Bin, Argv: argv, Env: env, Dir: a.Cwd, Input: a.Prompt, Timeout: a.Timeout}, nil
+	return agent.Command{Path: c.settings.Bin, Argv: append(slices.Clone(c.settings.Args), argv...), Env: env, Dir: a.Cwd, Input: a.Prompt, Timeout: a.Timeout}, nil
 }
