@@ -162,6 +162,18 @@ func TestSubagentsOffByDefault(t *testing.T) {
 	}
 }
 
+func TestNoUpdateCheck(t *testing.T) {
+	for _, sandbox := range []drivers.Sandbox{{}, {ReadOnlyCLI: true}} {
+		argv, err := run(t, drivers.Args{Sandbox: sandbox})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(argv, "check_for_update_on_startup=false") {
+			t.Errorf("%+v: проверка обновлений не выключена: %q", sandbox, argv)
+		}
+	}
+}
+
 // Лимиты подписки — из самой поздней записи, даже когда она в журнале агента, а журнал субагента читается после.
 func TestLatestLimitsAcrossSubagents(t *testing.T) {
 	limits := func(at, reached string) string {

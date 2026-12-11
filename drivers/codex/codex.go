@@ -20,6 +20,7 @@ import (
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/internal/launch"
+	"github.com/hakastein/smith/internal/prices"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -33,6 +34,9 @@ var codexAuth = []string{"CODEX_API_KEY", "OPENAI_API_KEY"}
 
 const rulesFile = "smith.rules"
 
+// Версию бинарника задаёт окружение запуска.
+const noUpdateCheck = "check_for_update_on_startup=false"
+
 // thinkingSummary включает сводку размышлений: без неё codex exec элементов reasoning не шлёт.
 const thinkingSummary = `model_reasoning_summary="detailed"`
 
@@ -44,21 +48,6 @@ var disabled = []string{"shell_snapshot", "apps", "plugins", "remote_plugin", "i
 
 // subagents — может ли агент запускать субагентов.
 func subagents(a drivers.Args) string { return fmt.Sprintf("agents.enabled=%t", a.Subagents) }
-
-type price struct{ input, cached, cacheWrite, output float64 }
-
-// Долларов за миллион токенов, Standard, запрос до 272K токенов входа:
-// https://developers.openai.com/api/docs/pricing. Запрос длиннее целиком стоит
-// вдвое за вход и кэш и в полтора раза за выход — там же, на страницах моделей.
-// Модели без цены здесь — `$?` в отчёте.
-var codexPrices = map[string]price{
-	"gpt-6.1-sol":   {2, 0.1, 2.5, 10},
-	"gpt-6.2-sol":   {2, 0.1, 2.5, 10},
-	"gpt-6.2-astra": {8, 0.4, 10, 40},
-	"gpt-6.1-terra": {1, 0.05, 1.25, 5},
-}
-
-const longPrompt = 272_000
 
 // codexUsage — usage запроса или хода codex. В InputTokens входят прочитанные и записанные в кэш токены,
 // в OutputTokens — токены рассуждения.
@@ -75,18 +64,9 @@ func (u codexUsage) fresh() int64 {
 	return u.InputTokens - u.CachedInputTokens - u.CacheWriteInputTokens
 }
 
-// requestCost — цена одного запроса по его usage; ok=false — цены модели нет.
-func requestCost(model string, u codexUsage) (float64, bool) {
-	p, ok := codexPrices[model]
-	if !ok {
-		return 0, false
-	}
-	input := float64(u.fresh())*p.input + float64(u.CachedInputTokens)*p.cached + float64(u.CacheWriteInputTokens)*p.cacheWrite
-	output := float64(u.OutputTokens) * p.output
-	if u.InputTokens > longPrompt {
-		return (input*2 + output*1.5) / 1e6, true
-	}
-	return (input + output) / 1e6, true
+func (u codexUsage) usage() agent.Usage {
+	return agent.Usage{InputTokens: u.fresh(), OutputTokens: u.OutputTokens, CacheReadInputTokens: u.CachedInputTokens,
+		CacheCreationInputTokens: u.CacheWriteInputTokens, ReasoningOutputTokens: u.ReasoningOutputTokens}
 }
 
 // sessionRecord — запись журнала сессии codex: в нём то, чего нет в потоке
@@ -203,7 +183,7 @@ func sessionLimits(records []sessionRecord) *agent.Limits {
 // агента thread и цена; цена nil, если хоть один запрос не оценить. `--json` отдаёт только сумму ходов агента
 // без субагентов, а размер контекста и надбавка за длинный промпт считаются по запросам. Модель запроса —
 // из turn_context его журнала.
-func sessionTotals(model, thread string, records []sessionRecord) ([]json.RawMessage, map[string]agent.Usage, int64, *float64) {
+func sessionTotals(model, thread string, records []sessionRecord, own map[string]drivers.Price) ([]json.RawMessage, map[string]agent.Usage, int64, *float64) {
 	requests, usage := []json.RawMessage{}, map[string]agent.Usage{}
 	var peak int64
 	total, known, current := 0.0, true, model
@@ -223,14 +203,14 @@ func sessionTotals(model, thread string, records []sessionRecord) ([]json.RawMes
 			if r.Payload.ThreadID == thread || r.Payload.ThreadID == "" {
 				peak = max(peak, u.InputTokens)
 			}
-			c, ok := requestCost(current, u)
-			total, known = total+c, known && ok
-			sum := usage[current]
-			sum.InputTokens += u.fresh()
-			sum.OutputTokens += u.OutputTokens
-			sum.CacheReadInputTokens += u.CachedInputTokens
-			sum.CacheCreationInputTokens += u.CacheWriteInputTokens
-			sum.ReasoningOutputTokens += u.ReasoningOutputTokens
+			price, ok := prices.Lookup(current, own)
+			total, known = total+price.Cost(u.usage()), known && ok
+			sum, add := usage[current], u.usage()
+			sum.InputTokens += add.InputTokens
+			sum.OutputTokens += add.OutputTokens
+			sum.CacheReadInputTokens += add.CacheReadInputTokens
+			sum.CacheCreationInputTokens += add.CacheCreationInputTokens
+			sum.ReasoningOutputTokens += add.ReasoningOutputTokens
 			usage[current] = sum
 		}
 	}
@@ -335,9 +315,7 @@ func parser(model string) func([]byte) ([]*agent.Event, error) {
 			u.CacheWriteInputTokens += e.Usage.CacheWriteInputTokens
 			u.OutputTokens += e.Usage.OutputTokens
 			u.ReasoningOutputTokens += e.Usage.ReasoningOutputTokens
-			out.Result = &agent.Result{Text: lastMessage, Usage: map[string]agent.Usage{model: {InputTokens: u.fresh(),
-				OutputTokens: u.OutputTokens, CacheReadInputTokens: u.CachedInputTokens, CacheCreationInputTokens: u.CacheWriteInputTokens,
-				ReasoningOutputTokens: u.ReasoningOutputTokens}}}
+			out.Result = &agent.Result{Text: lastMessage, Usage: map[string]agent.Usage{model: u.usage()}}
 		case e.Type == "turn.failed":
 			var failure struct {
 				Message string `json:"message"`
@@ -459,6 +437,7 @@ func (c *Driver) sandboxed(a drivers.Args) (agent.Command, error) {
 		"-c", "permissions.smith.filesystem={" + strings.Join(readable, ", ") + "}",
 		"-c", "permissions.smith.network={enabled = true, dangerously_allow_all_unix_sockets = true}",
 		"-c", `approval_policy="never"`, "-c", "allow_login_shell=false", "-c", "project_doc_max_bytes=0", "-c", subagents(a),
+		"-c", noUpdateCheck,
 	}
 	// shortcut: текст идёт одним аргументом -c, а он в Linux не длиннее 128 КиБ; общий CODEX_HOME не даёт положить
 	// его в config.toml запуска — искать иной путь, если системный промпт строгого этапа упрётся в предел.
@@ -486,7 +465,7 @@ func (c *Driver) sandboxed(a drivers.Args) (agent.Command, error) {
 		argv = append(argv, "--disable", f)
 	}
 	argv = append(argv, "-")
-	return agent.Command{Path: c.settings.Bin, Argv: argv, Env: append(append(slices.Clone(c.env), a.StageEnv()...), "HOME="+home, "CODEX_HOME="+c.codexHome()),
+	return agent.Command{Path: c.settings.Bin, Argv: append(slices.Clone(c.settings.Args), argv...), Env: append(append(slices.Clone(c.env), a.StageEnv()...), "HOME="+home, "CODEX_HOME="+c.codexHome()),
 		Dir: a.Cwd, Input: a.Prompt, Timeout: a.Timeout}, nil
 }
 
@@ -532,7 +511,7 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	var usage map[string]agent.Usage
 	var peak int64
 	var cost *float64
-	o.Requests, usage, peak, cost = sessionTotals(model, tally.SessionID, records)
+	o.Requests, usage, peak, cost = sessionTotals(model, tally.SessionID, records, c.settings.Prices)
 	o.ContextTokens = max(o.ContextTokens, peak)
 	if o.Result != nil { // запуск без итога стоит ноль, как у любого драйвера
 		o.Cost = cost
@@ -621,7 +600,7 @@ func (c *Driver) command(a drivers.Args) (agent.Command, error) {
 	}
 	argv := []string{"exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "-c", "skills.bundled.enabled=false",
 		"-m", model, "-c", "model_reasoning_effort=" + quoteTOML(effort), "-c", `approval_policy="never"`,
-		"-c", subagents(a)}
+		"-c", subagents(a), "-c", noUpdateCheck}
 	if !a.ProjectInstructions {
 		argv = append(argv, "-c", "project_doc_max_bytes=0")
 	}
@@ -633,5 +612,5 @@ func (c *Driver) command(a drivers.Args) (agent.Command, error) {
 	}
 	argv = append(argv, "-")
 	env := append(append(slices.Clone(c.env), a.StageEnv()...), "HOME="+home, "CODEX_HOME="+codexHome)
-	return agent.Command{Path: c.settings.Bin, Argv: argv, Env: env, Dir: a.Cwd, Input: a.Prompt, Timeout: a.Timeout}, nil
+	return agent.Command{Path: c.settings.Bin, Argv: append(slices.Clone(c.settings.Args), argv...), Env: env, Dir: a.Cwd, Input: a.Prompt, Timeout: a.Timeout}, nil
 }

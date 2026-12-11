@@ -40,6 +40,20 @@ func UpToRepoRoot(cwd, rel string) []string {
 	}
 }
 
+func KeepMasked(from, to string) error {
+	data, err := os.ReadFile(from)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o777); err != nil {
+		return err
+	}
+	return os.WriteFile(to, redact.Mask(data), 0o600)
+}
+
 // KeepRedacted копирует файл или каталог, вымарывая секреты: журнал сессии
 // уходит в артефакты, а в нём вывод команд агента.
 func KeepRedacted(from, to string) error {

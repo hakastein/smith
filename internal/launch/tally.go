@@ -26,7 +26,7 @@ type Tally struct {
 // отдаёт каждое в телеметрию t и в свод. Строку, которую parse не разобрал,
 // телеметрия показывает как есть.
 func Read(p *agent.Process, t *agent.Telemetry, parse func(line []byte) ([]*agent.Event, error)) *Tally {
-	y := &Tally{t: t}
+	y := NewTally(t)
 	for line := range p.Lines() {
 		events, err := parse(line)
 		if err != nil {
@@ -34,13 +34,15 @@ func Read(p *agent.Process, t *agent.Telemetry, parse func(line []byte) ([]*agen
 			continue
 		}
 		for _, e := range events {
-			y.add(e)
+			y.Add(e)
 		}
 	}
 	return y
 }
 
-func (y *Tally) add(e *agent.Event) {
+func NewTally(t *agent.Telemetry) *Tally { return &Tally{t: t} }
+
+func (y *Tally) Add(e *agent.Event) {
 	y.t.Accept(e)
 	y.events = append(y.events, e)
 	if e.Result != nil {

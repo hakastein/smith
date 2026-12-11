@@ -26,6 +26,7 @@ type Command struct {
 	Env     []string
 	Dir     string
 	Input   string
+	Stdin   io.Reader
 	Timeout time.Duration // 0 — без предела
 }
 
@@ -134,7 +135,11 @@ func Start(ctx context.Context, c Command, t *Telemetry) *Process {
 	}
 	p.stdout = stdout
 	go func() {
-		io.WriteString(stdin, c.Input)
+		if c.Stdin != nil {
+			io.Copy(stdin, c.Stdin)
+		} else {
+			io.WriteString(stdin, c.Input)
+		}
 		stdin.Close()
 		traffic.mu.Lock()
 		traffic.promptSentMs = p.since()

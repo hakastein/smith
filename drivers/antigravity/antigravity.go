@@ -1,0 +1,369 @@
+// Package antigravity — драйвер Antigravity CLI (agy).
+package antigravity
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"al.essio.dev/pkg/shellescape"
+
+	"github.com/hakastein/smith/agent"
+	"github.com/hakastein/smith/drivers"
+	"github.com/hakastein/smith/internal/acp"
+	"github.com/hakastein/smith/internal/launch"
+	"github.com/hakastein/smith/internal/prices"
+)
+
+func init() {
+	drivers.Register("antigravity", drivers.Factory{Defaults: drivers.Settings{Bin: "agy"}, Gaps: Gaps,
+		New: func(s drivers.Settings, setup drivers.Setup) (drivers.Driver, error) { return New(s, setup) }})
+}
+
+const tokenFile = "antigravity-oauth-token"
+
+const stageAgent = "smith"
+
+var (
+	readTools     = []string{"view_file", "list_dir", "find_by_name", "grep_search", "run_command", "command_status"}
+	subagentTools = []string{"invoke_subagent", "manage_subagents", "send_message", "wait"}
+)
+
+// Запрет write_file(*) монтирует в песочницу и рабочий каталог только на чтение.
+var deny = []string{"write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"}
+
+func cliDir(home string) string { return filepath.Join(home, ".gemini", "antigravity-cli") }
+
+// Gaps — чего не хватает окружению env для agy.
+func Gaps(ctx context.Context, settings drivers.Settings, env map[string]string) []drivers.Gap {
+	if missing := launch.BinaryGap(ctx, "antigravity", settings); missing != nil {
+		return missing
+	}
+	token := filepath.Join(cliDir(launch.HomeDir(env)), tokenFile)
+	if launch.Exists(token) {
+		return nil
+	}
+	return []drivers.Gap{{ID: "auth-antigravity", Message: "драйверу antigravity нечем авторизоваться: нет " + token + " — войдите в agy"}}
+}
+
+// Driver запускает Antigravity CLI.
+type Driver struct {
+	settings  drivers.Settings
+	env       []string
+	runSkills string
+	tmp       string
+	token     string
+}
+
+// New готовит драйвер.
+func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
+	token := filepath.Join(cliDir(launch.HomeDir(setup.Env)), tokenFile)
+	cmp.Or(setup.Logger, slog.Default()).Info("драйвер готов", "driver", "antigravity", "bin", settings.Bin, "auth", token)
+	return &Driver{settings: settings, env: setup.Environ(settings, nil), runSkills: setup.RunSkills, tmp: setup.Tmp,
+		token: token}, nil
+}
+
+func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*agent.Outcome, error) {
+	cmd, err := c.command(a)
+	if err != nil {
+		return nil, err
+	}
+	out := acp.Run(ctx, cmd, t, acp.Options{Cwd: a.Cwd, Model: a.Model, Effort: a.Effort, Thinking: a.Thinking,
+		Prompt: a.Prompt, Schema: a.Schema, Allow: a.Allow, Command: commandLine, Status: apiStatus,
+		Spawn: "invoke_subagent", Child: child})
+	if out.Result != nil {
+		out.Cost = prices.Total(out.Usage, c.settings.Prices, baseModel)
+		out.Result.Cost = out.Cost
+	}
+	if out.Limits, err = c.limits(ctx, cmd, a.Model); err != nil {
+		t.Logger().Warn("лимиты подписки не прочитаны", "err", err)
+	}
+	if id := sessionID(out); a.SessionDir != "" && id != "" {
+		if out.Resume, err = c.keepSession(a, id); err != nil {
+			t.Logger().Warn("сессия не сохранена", "err", err)
+		}
+	}
+	return out, nil
+}
+
+// Суффикс уровня размышлений agy не меняет цену, поэтому для тарифа он отбрасывается.
+var levelSuffix = regexp.MustCompile(`-(low|medium|high|xhigh|max)$`)
+
+func baseModel(model string) string { return levelSuffix.ReplaceAllString(model, "") }
+
+type usageReport struct {
+	Command struct {
+		Data struct {
+			Groups []struct {
+				Buckets []struct {
+					ID                string   `json:"id"`
+					Window            string   `json:"window"`
+					RemainingFraction *float64 `json:"remaining_fraction"`
+					ResetTime         string   `json:"reset_time"`
+				} `json:"buckets"`
+			} `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+var usageWindows = map[string]string{"5h": "five_hour", "weekly": "seven_day"}
+
+func (c *Driver) limits(ctx context.Context, run agent.Command, model string) (*agent.Limits, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, run.Path, append(slices.Clone(c.settings.Args), "usage", "--json")...)
+	cmd.Env = run.Env
+	agent.Group(cmd)
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var report usageReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		return nil, err
+	}
+	group := "3p-"
+	if strings.HasPrefix(model, "gemini-") {
+		group = "gemini-"
+	}
+	status := "allowed"
+	out := &agent.Limits{Status: &status, Windows: map[string]agent.Window{}}
+	for _, g := range report.Command.Data.Groups {
+		for _, b := range g.Buckets {
+			name, ok := usageWindows[b.Window]
+			if !ok || !strings.HasPrefix(b.ID, group) || b.RemainingFraction == nil {
+				continue
+			}
+			w := agent.Window{UsedPercent: (1 - *b.RemainingFraction) * 100}
+			if at, err := time.Parse(time.RFC3339, b.ResetTime); err == nil {
+				unix := at.Unix()
+				w.ResetsAt = &unix
+			}
+			if *b.RemainingFraction <= 0 {
+				status = "rejected"
+			}
+			out.Windows[name] = w
+		}
+	}
+	if len(out.Windows) == 0 {
+		return nil, errors.New("в отчёте agy usage нет окон группы " + group)
+	}
+	return out, nil
+}
+
+func sessionID(o *agent.Outcome) string {
+	for _, e := range o.Events {
+		if e.Session != nil {
+			return e.Session.ID
+		}
+	}
+	return ""
+}
+
+func (c *Driver) keepSession(a drivers.Args, id string) (string, error) {
+	from, to := filepath.Join(cliDir(c.home(a)), "conversations"), cliDir(a.SessionDir)
+	for _, suffix := range []string{".db", ".db-wal", ".db-shm"} {
+		if err := launch.KeepMasked(filepath.Join(from, id+suffix), filepath.Join(to, "conversations", id+suffix)); err != nil {
+			return "", err
+		}
+	}
+	token := filepath.Join(to, tokenFile)
+	if err := writeJSON(filepath.Join(to, "settings.json"), c.settingsOf(a, a.SessionDir, token)); err != nil {
+		return "", err
+	}
+	auth := ""
+	if launch.Exists(c.token) {
+		auth = "ln -sf " + shellescape.Quote(c.token) + " " + shellescape.Quote(token) + " && "
+	}
+	command := auth + "HOME=" + shellescape.Quote(a.SessionDir) + " AGY_CLI_DISABLE_AUTO_UPDATE=true " + c.settings.Bin +
+		" --conversation " + id
+	if a.Model != "" {
+		command += " --model " + shellescape.Quote(a.Model)
+	}
+	if a.Effort != "" {
+		command += " --effort " + shellescape.Quote(a.Effort)
+	}
+	return command + " -p", nil
+}
+
+func (c *Driver) home(a drivers.Args) string { return filepath.Join(c.tmp, "antigravity-"+a.Name) }
+
+// Свой HOME: agy берёт настройки, скиллы, правила, агентов, хуки и MCP пользователя из ~/.gemini.
+func (c *Driver) command(a drivers.Args) (agent.Command, error) {
+	home := c.home(a)
+	cli, config := cliDir(home), filepath.Join(home, ".gemini", "config")
+	for _, dir := range []string{cli, filepath.Join(config, "agents")} {
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			return agent.Command{}, err
+		}
+	}
+	token := filepath.Join(cli, tokenFile)
+	if launch.Exists(c.token) {
+		if err := launch.CopyFile(c.token, token); err != nil {
+			return agent.Command{}, err
+		}
+	}
+	if c.runSkills != "" {
+		// Скиллы из antigravity-cli/skills старше одноимённых скиллов дерева, и исключения манифеста их не прячут.
+		if err := launch.LinkSkills(filepath.Join(cli, "skills"), c.runSkills, a.Skills); err != nil {
+			return agent.Command{}, err
+		}
+	}
+	files := map[string]any{
+		filepath.Join(cli, "settings.json"):  c.settingsOf(a, home, token),
+		filepath.Join(config, "skills.json"): map[string]any{"exclude": treeSkills(a.Cwd)},
+		// Встроенный плагин swarm agy включает сам, пока config.json его не выключил.
+		filepath.Join(config, "config.json"): map[string]any{"plugins": map[string]any{"swarm": map[string]bool{"enabled": false}}},
+	}
+	if !a.ProjectInstructions {
+		files[filepath.Join(config, "rules.json")] = map[string]any{"exclude": treeRules(a.Cwd)}
+	}
+	for path, value := range files {
+		if err := writeJSON(path, value); err != nil {
+			return agent.Command{}, err
+		}
+	}
+	text, err := agentFile(a)
+	if err != nil {
+		return agent.Command{}, err
+	}
+	if err := os.WriteFile(filepath.Join(config, "agents", stageAgent+".md"), []byte(text), 0o666); err != nil {
+		return agent.Command{}, err
+	}
+	// Бинарник и его версию задаёт окружение запуска. Обновление agy выключает только значение true: с 1 он
+	// запускает фоновое обновление.
+	env := append(append(slices.Clone(c.env), a.StageEnv()...), "HOME="+home, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	return agent.Command{Path: c.settings.Bin, Argv: append(slices.Clone(c.settings.Args), "acp", "--agent", stageAgent), Env: env, Dir: a.Cwd,
+		Timeout: a.Timeout}, nil
+}
+
+// Строгая песочница — песочница терминала agy: команды без подтверждения, пути read_file — только на чтение, сети
+// нет; команду вне неё headless-запуск отклоняет.
+func (c *Driver) settingsOf(a drivers.Args, home, token string) map[string]any {
+	// Файл входа лежит в HOME запуска, а песочница его монтирует.
+	denied := append(slices.Clone(deny), "read_file("+token+")")
+	var allowed []string
+	settings := map[string]any{"agentMode": "", "artifactReviewPolicy": "always-proceed"}
+	if a.Sandbox.ReadOnlyCLI {
+		allowed = append(allowed, "read_file(*)")
+		for _, command := range a.Allow {
+			allowed = append(allowed, "command("+command+")")
+		}
+		settings["toolPermission"] = "request-review"
+	} else {
+		for _, path := range append(append(a.Sandbox.Paths(a, c.runSkills), c.settings.Readable...), filepath.Join(cliDir(home), "skills")) {
+			allowed = append(allowed, "read_file("+path+")")
+		}
+		settings["enableTerminalSandbox"] = true
+		settings["toolPermission"] = "proceed-in-sandbox"
+	}
+	settings["permissions"] = map[string]any{"allow": allowed, "deny": denied}
+	return settings
+}
+
+func agentFile(a drivers.Args) (string, error) {
+	tools := slices.Clone(readTools)
+	if a.Subagents {
+		tools = append(tools, subagentTools...)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "---\nname: %s\ndescription: Агент этапа.\nsubagent: true\nagents:\n  - %s\ntools:\n", stageAgent, stageAgent)
+	for _, tool := range tools {
+		fmt.Fprintf(&b, "  - %s\n", tool)
+	}
+	b.WriteString("---\n")
+	if a.SystemPromptFile != "" {
+		text, err := os.ReadFile(a.SystemPromptFile)
+		if err != nil {
+			return "", err
+		}
+		b.Write(text)
+	}
+	return b.String(), nil
+}
+
+// customizationDirs — каталоги настроек дерева: agy ищет их в cwd и выше до корня репозитория.
+var customizationDirs = []string{".agents", ".agent", "_agents", "_agent"}
+
+// treeSkills — имена скиллов дерева; agy грузит их на один уровень вглубь каталога skills.
+// shortcut: скиллы из манифестов дерева (`.agents/skills.json`) не выключаются — читать манифесты, если такие появятся.
+func treeSkills(cwd string) []string {
+	names := []string{}
+	for _, dir := range customizationDirs {
+		for _, root := range launch.UpToRepoRoot(cwd, filepath.Join(dir, "skills")) {
+			entries, _ := os.ReadDir(root)
+			for _, e := range entries {
+				if launch.Exists(filepath.Join(root, e.Name(), "SKILL.md")) {
+					names = append(names, e.Name())
+				}
+			}
+		}
+	}
+	return names
+}
+
+func treeRules(cwd string) []string {
+	names := []string{"AGENTS.md", "GEMINI.md"}
+	for _, dir := range customizationDirs {
+		for _, root := range launch.UpToRepoRoot(cwd, filepath.Join(dir, "rules")) {
+			entries, _ := os.ReadDir(root)
+			for _, e := range entries {
+				if strings.HasSuffix(e.Name(), ".md") {
+					names = append(names, e.Name())
+				}
+			}
+		}
+	}
+	return names
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+func child(callID string) string {
+	conversation, _, ok := strings.Cut(callID, ":")
+	if !ok {
+		return ""
+	}
+	return conversation
+}
+
+func commandLine(raw json.RawMessage) string {
+	var input struct{ CommandLine string }
+	json.Unmarshal(raw, &input)
+	return input.CommandLine
+}
+
+// Отказ (квота, вход) agy сообщает только текстом ошибки, без кода ответа API.
+var (
+	quotaText = regexp.MustCompile(`(?i)quota`)
+	authText  = regexp.MustCompile(`(?i)authentication required|eligibility check failed`)
+)
+
+func apiStatus(text string) *int {
+	status := 0
+	switch {
+	case quotaText.MatchString(text):
+		status = 429
+	case authText.MatchString(text):
+		status = 403
+	default:
+		return nil
+	}
+	return &status
+}
