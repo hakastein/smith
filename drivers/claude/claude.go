@@ -164,7 +164,7 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 		return nil, err
 	}
 	p := agent.Start(ctx, cmd, t)
-	tally := launch.Read(p, t, parse)
+	tally := launch.Read(p, t, parser(c.settings.Prices))
 	o := tally.Outcome(p.Wait(), a.Model, a.Effort)
 	if a.SessionDir != "" && tally.SessionID != "" {
 		// Без журнала сессии запуск не хуже: сбой сохранения его не роняет.

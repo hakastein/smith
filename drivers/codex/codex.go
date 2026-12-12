@@ -20,7 +20,7 @@ import (
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/internal/launch"
-	"github.com/hakastein/smith/internal/prices"
+	"github.com/hakastein/smith/prices"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -78,10 +78,15 @@ type sessionRecord struct {
 		Type      string `json:"type"`
 		SessionID string `json:"session_id"` // у session_meta — сессия агента, общая с его субагентами
 		ThreadID  string `json:"thread_id"`  // у token_usage_record — агент или субагент запроса
-		Model     string `json:"model"`      // у turn_context — модель следующих запросов
+		ID        string `json:"id"`         // у session_meta — тред журнала
+		Response  string `json:"response_id"`
+		Model     string `json:"model"` // у turn_context — модель следующих запросов
 		Item      struct {
 			Type          string `json:"type"`
 			AgentThreadID string `json:"agent_thread_id"` // у SubAgentActivity — тред субагента
+			Content       []struct {
+				Text string `json:"text"`
+			} `json:"content"` // у UserMessage — текст промпта
 		} `json:"item"`
 		Usage      json.RawMessage `json:"usage"`
 		RateLimits *struct {
@@ -183,7 +188,7 @@ func sessionLimits(records []sessionRecord) *agent.Limits {
 // агента thread и цена; цена nil, если хоть один запрос не оценить. `--json` отдаёт только сумму ходов агента
 // без субагентов, а размер контекста и надбавка за длинный промпт считаются по запросам. Модель запроса —
 // из turn_context его журнала.
-func sessionTotals(model, thread string, records []sessionRecord, own map[string]drivers.Price) ([]json.RawMessage, map[string]agent.Usage, int64, *float64) {
+func sessionTotals(model, thread string, records []sessionRecord, catalog prices.Catalog) ([]json.RawMessage, map[string]agent.Usage, int64, *float64) {
 	requests, usage := []json.RawMessage{}, map[string]agent.Usage{}
 	var peak int64
 	total, known, current := 0.0, true, model
@@ -203,14 +208,10 @@ func sessionTotals(model, thread string, records []sessionRecord, own map[string
 			if r.Payload.ThreadID == thread || r.Payload.ThreadID == "" {
 				peak = max(peak, u.InputTokens)
 			}
-			price, ok := prices.Lookup(current, own)
+			price, ok := catalog[current]
 			total, known = total+price.Cost(u.usage()), known && ok
-			sum, add := usage[current], u.usage()
-			sum.InputTokens += add.InputTokens
-			sum.OutputTokens += add.OutputTokens
-			sum.CacheReadInputTokens += add.CacheReadInputTokens
-			sum.CacheCreationInputTokens += add.CacheCreationInputTokens
-			sum.ReasoningOutputTokens += add.ReasoningOutputTokens
+			sum := usage[current]
+			sum.Add(u.usage())
 			usage[current] = sum
 		}
 	}

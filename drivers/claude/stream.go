@@ -4,19 +4,22 @@ import (
 	"encoding/json"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/hakastein/smith/agent"
+	"github.com/hakastein/smith/prices"
 )
 
 // event — событие потока `--output-format stream-json`: поля, которые читает драйвер.
 type event struct {
-	Type       string `json:"type"`
-	Subtype    string `json:"subtype"`
-	SessionID  string `json:"session_id"`
-	Parent     string `json:"parent_tool_use_id"`
-	ToolUseID  string `json:"tool_use_id"` // у событий субагента task_*: вызов, которым он запущен
-	Model      string `json:"model"`
-	Tools      []any  `json:"tools"`
+	Type       string    `json:"type"`
+	Timestamp  time.Time `json:"timestamp"` // есть у записей транскрипта, у потока — нет
+	Subtype    string    `json:"subtype"`
+	SessionID  string    `json:"session_id"`
+	Parent     string    `json:"parent_tool_use_id"`
+	ToolUseID  string    `json:"tool_use_id"` // у событий субагента task_*: вызов, которым он запущен
+	Model      string    `json:"model"`
+	Tools      []any     `json:"tools"`
 	MCPServers []struct {
 		Name   string `json:"name"`
 		Status string `json:"status"`
@@ -52,6 +55,7 @@ func (m marks) marked() bool {
 
 type message struct {
 	ID      string      `json:"id"`
+	Model   string      `json:"model"`
 	Content []block     `json:"content"`
 	Usage   *tokenUsage `json:"usage"`
 	marks
@@ -62,6 +66,18 @@ type tokenUsage struct {
 	OutputTokens             int64 `json:"output_tokens"`
 	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	CacheCreation            struct {
+		OneHour int64 `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
+	Details struct {
+		Thinking int64 `json:"thinking_tokens"`
+	} `json:"output_tokens_details"`
+}
+
+func (u tokenUsage) usage() agent.Usage {
+	return agent.Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadInputTokens: u.CacheReadInputTokens,
+		CacheCreationInputTokens: u.CacheCreationInputTokens, CacheCreation1hInputTokens: u.CacheCreation.OneHour,
+		ReasoningOutputTokens: u.Details.Thinking}
 }
 
 // modelUsage — токены модели за запуск в `modelUsage` итога.
@@ -89,7 +105,11 @@ type block struct {
 const thinking = "размышляет…"
 
 // parse — событие строки потока в общей форме.
-func parse(raw []byte) ([]*agent.Event, error) {
+func parser(catalog prices.Catalog) func([]byte) ([]*agent.Event, error) {
+	return func(raw []byte) ([]*agent.Event, error) { return parse(raw, catalog) }
+}
+
+func parse(raw []byte, catalog prices.Catalog) ([]*agent.Event, error) {
 	var e event
 	if err := json.Unmarshal(raw, &e); err != nil {
 		return nil, err
@@ -100,7 +120,8 @@ func parse(raw []byte) ([]*agent.Event, error) {
 			return nil, err
 		}
 	}
-	out := &agent.Event{Raw: raw, Kind: e.Type, Parent: e.Parent, Failed: strings.Contains(e.Subtype, "error") || e.marked() || m.marked()}
+	out := &agent.Event{Raw: raw, Time: e.Timestamp, Kind: e.Type, Parent: e.Parent,
+		Failed: strings.Contains(e.Subtype, "error") || e.marked() || m.marked()}
 	if e.Subtype != "" {
 		out.Kind += "/" + e.Subtype
 	}
@@ -125,10 +146,11 @@ func parse(raw []byte) ([]*agent.Event, error) {
 			out.Note = thinking
 		}
 	case "assistant":
-		out.Turn = &agent.Turn{MessageID: m.ID}
+		out.Turn = &agent.Turn{MessageID: m.ID, Model: m.Model}
 		if u := m.Usage; u != nil {
-			out.Turn.Usage = &agent.Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
-				CacheReadInputTokens: u.CacheReadInputTokens, CacheCreationInputTokens: u.CacheCreationInputTokens}
+			usage := u.usage()
+			out.Turn.Usage = &usage
+			out.Turn.Cost = catalog.Cost(m.Model, usage)
 		}
 		for _, b := range m.Content {
 			switch b.Type {

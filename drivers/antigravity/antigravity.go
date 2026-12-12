@@ -22,7 +22,6 @@ import (
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/internal/acp"
 	"github.com/hakastein/smith/internal/launch"
-	"github.com/hakastein/smith/internal/prices"
 )
 
 func init() {
@@ -82,7 +81,7 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 		Prompt: a.Prompt, Schema: a.Schema, Allow: a.Allow, Command: commandLine, Status: apiStatus,
 		Spawn: "invoke_subagent", Child: child})
 	if out.Result != nil {
-		out.Cost = prices.Total(out.Usage, c.settings.Prices, baseModel)
+		out.Cost = c.settings.Prices.Total(out.Usage, baseModel)
 		out.Result.Cost = out.Cost
 	}
 	if out.Limits, err = c.limits(ctx, cmd, a.Model); err != nil {

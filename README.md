@@ -83,11 +83,18 @@ answer := out.Result.Text
 
 `Outcome` содержит `OK` и `Reason`, ответ `Result`, события `Events`, расход `Usage` по моделям, `ContextTokens`,
 цену `Cost` (`nil`, если цена модели неизвестна) и команду `Resume` для продолжения сессии, если задан `SessionDir`.
-Claude Code называет цену сам. У остальных драйверов цену по токенам считает smith: цены моделей берутся из
-`Settings.Prices` драйвера, а без них — из справочника `internal/prices`. Справочник — снимок цен
-[LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) для чат-моделей OpenAI,
-Anthropic и Google, его обновляет `make prices`. Лимиты подписки Antigravity — окна квоты группы моделей запуска из
-`agy usage`.
+Claude Code называет цену сам. У остальных драйверов цену по токенам считает smith по каталогу `Settings.Prices`;
+модель не из каталога даёт `Cost == nil`. Каталог собирает пакет `prices` из справочника
+[LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json):
+
+```go
+data, err := prices.Fetch(ctx, http.DefaultClient, prices.LiteLLM) // или prices.Load("prices.json")
+catalog, err := prices.Parse(data)
+d, err := codex.New(drivers.Settings{Bin: "codex", Prices: catalog}, setup)
+```
+
+Запись в кэш на час — `Price.CacheWrite1h` и `Usage.CacheCreation1hInputTokens`. Лимиты подписки Antigravity — окна
+квоты группы моделей запуска из `agy usage`.
 
 `Args.Thinking` включает сводку размышлений модели: она приходит в `Block.Thinking` событий хода, без него размышлений
 в потоке нет.
@@ -238,6 +245,24 @@ results, err := stages.Run(ctx, plan, stages.Hooks[string]{
 до конца, и `Run` отдаёт `*stages.Failed` первого по порядку этапа с ошибкой. `Hooks.Skip` пропускает этап по
 результатам прошлых волн, `Hooks.Redo` повторяет его после волны, когда результаты соседей меняют его вход. С
 `lead: true` остальные этапы волны начинаются, когда первый позвал `ready` или закончился.
+
+## Журналы сессий
+
+Пакеты `claude`, `codex` и `antigravity` умеют читать журнал сессии своего CLI:
+
+```go
+events, offset, err := claude.Session(path, 0, catalog)
+```
+
+`Session` возвращает события журнала и смещение, с которого чтение можно продолжить, когда журнал допишется.
+
+У каждого события есть время. Сообщение пользователя приходит в `Event.Prompt`, а запуск субагента — в
+`Event.Subagent`, это путь к журналу субагента.
+
+Claude Code записывает один ответ модели несколькими строками, поэтому ход может прийти несколькими событиями с
+одинаковым `MessageID`.
+
+Журнал Antigravity не хранит запись в кэш и токены рассуждения.
 
 ## Разработка
 

@@ -15,6 +15,7 @@ import (
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/drivers/codex"
+	"github.com/hakastein/smith/prices"
 )
 
 type discard struct{}
@@ -24,6 +25,11 @@ func (discard) Raw([]byte)         {}
 func (discard) End()               {}
 
 var quiet = slog.New(slog.DiscardHandler)
+
+var catalog = prices.Catalog{
+	"gpt-6.2-sol":   {Input: 2, CacheRead: 0.1, CacheWrite: 2.5, Output: 10},
+	"gpt-6.1-terra": {Input: 1, CacheRead: 0.1, CacheWrite: 1, Output: 5},
+}
 
 // run запускает драйвер с a на подменённом codex и возвращает argv, с которым тот был вызван.
 func run(t *testing.T, a drivers.Args) ([]string, error) {
@@ -47,7 +53,7 @@ func start(t *testing.T, dir string, a drivers.Args, script string) (*agent.Outc
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	d, err := codex.New(drivers.Settings{Bin: bin}, drivers.Setup{Env: map[string]string{"HOME": dir, "PATH": "/usr/bin:/bin"},
+	d, err := codex.New(drivers.Settings{Bin: bin, Prices: catalog}, drivers.Setup{Env: map[string]string{"HOME": dir, "PATH": "/usr/bin:/bin"},
 		EnvOrder: []string{"HOME", "PATH"}, StageBin: dir, Tmp: dir, Logger: quiet})
 	if err != nil {
 		t.Fatal(err)
