@@ -1,12 +1,17 @@
 // Package agent — этап агента в общей форме: события потока, исход, телеметрия и процесс этапа.
 package agent
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Event — событие потока этапа в общей форме: драйвер переводит в неё свой поток.
 // Stream этапа получает эти события; в JSON они пишутся по тегам полей.
 type Event struct {
 	Raw []byte `json:"-"` // строка вывода драйвера, из которой разобрано событие
+	// Time — когда произошло событие.
+	Time time.Time `json:"time,omitzero"`
 	// Kind — тип события у драйвера: его называет сообщение о молчании этапа.
 	Kind string `json:"kind"`
 	// Failed — драйвер пометил событие ошибкой: лог показывает его строку целиком.
@@ -20,8 +25,11 @@ type Event struct {
 	Unparsed string `json:"unparsed,omitempty"`
 	// Start — начало ответа модели: с него кэш промпта, записанный запросом,
 	// доступен соседним запросам. Ход модели — тоже её ответ.
-	Start     bool       `json:"start,omitempty"`
-	Turn      *Turn      `json:"turn,omitempty"`      // ход модели
+	Start  bool   `json:"start,omitempty"`
+	Turn   *Turn  `json:"turn,omitempty"`   // ход модели
+	Prompt string `json:"prompt,omitempty"` // сообщение пользователя
+	// Subagent — путь журнала субагента, запущенного событием.
+	Subagent  string     `json:"subagent,omitempty"`
 	Replies   []Reply    `json:"replies,omitempty"`   // ответы инструментов
 	Result    *Result    `json:"result,omitempty"`    // итог этапа
 	RateLimit *RateLimit `json:"rateLimit,omitempty"` // сведения о лимитах подписки
@@ -37,9 +45,11 @@ type Session struct {
 
 // Turn — ход модели: текст, размышления и вызовы инструментов по порядку.
 type Turn struct {
-	MessageID string  `json:"messageId,omitempty"` // пусто — драйвер ходы не нумерует
-	Usage     *Usage  `json:"usage,omitempty"`     // токены запроса хода; nil — не названы
-	Blocks    []Block `json:"blocks"`
+	MessageID string   `json:"messageId,omitempty"` // пусто — драйвер ходы не нумерует
+	Model     string   `json:"model,omitempty"`     // пусто — драйвер модель хода не называет
+	Usage     *Usage   `json:"usage,omitempty"`     // токены запроса хода; nil — не названы
+	Cost      *float64 `json:"cost,omitempty"`      // цена запроса хода; nil — неизвестна
+	Blocks    []Block  `json:"blocks"`
 }
 
 // Block — часть хода: текст, размышление или вызов инструмента.

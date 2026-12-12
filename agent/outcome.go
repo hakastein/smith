@@ -3,13 +3,24 @@ package agent
 import "encoding/json"
 
 // Usage — токены модели: вход без кэша, выход, чтение и запись кэша. ReasoningOutputTokens — часть OutputTokens,
-// ушедшая на рассуждение; 0 — у драйвера, чей CLI её не называет.
+// ушедшая на рассуждение; CacheCreation1hInputTokens — часть CacheCreationInputTokens, записанная в кэш на час.
+// 0 — у драйвера, чей CLI их не называет.
 type Usage struct {
-	InputTokens              int64 `json:"inputTokens"`
-	OutputTokens             int64 `json:"outputTokens"`
-	CacheReadInputTokens     int64 `json:"cacheReadInputTokens"`
-	CacheCreationInputTokens int64 `json:"cacheCreationInputTokens"`
-	ReasoningOutputTokens    int64 `json:"reasoningOutputTokens"`
+	InputTokens                int64 `json:"inputTokens"`
+	OutputTokens               int64 `json:"outputTokens"`
+	CacheReadInputTokens       int64 `json:"cacheReadInputTokens"`
+	CacheCreationInputTokens   int64 `json:"cacheCreationInputTokens"`
+	CacheCreation1hInputTokens int64 `json:"cacheCreation1hInputTokens"`
+	ReasoningOutputTokens      int64 `json:"reasoningOutputTokens"`
+}
+
+func (u *Usage) Add(v Usage) {
+	u.InputTokens += v.InputTokens
+	u.OutputTokens += v.OutputTokens
+	u.CacheReadInputTokens += v.CacheReadInputTokens
+	u.CacheCreationInputTokens += v.CacheCreationInputTokens
+	u.CacheCreation1hInputTokens += v.CacheCreation1hInputTokens
+	u.ReasoningOutputTokens += v.ReasoningOutputTokens
 }
 
 // Window — окно лимита подписки: использовано в процентах, сброс — unix-секунды.

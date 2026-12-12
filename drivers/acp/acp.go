@@ -13,7 +13,6 @@ import (
 	"github.com/hakastein/smith/drivers"
 	protocol "github.com/hakastein/smith/internal/acp"
 	"github.com/hakastein/smith/internal/launch"
-	"github.com/hakastein/smith/internal/prices"
 )
 
 func init() {
@@ -57,7 +56,7 @@ func (d *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	out := protocol.Run(ctx, cmd, t, protocol.Options{Cwd: a.Cwd, Model: a.Model, Effort: a.Effort, Thinking: a.Thinking,
 		Prompt: a.Prompt, SystemPrompt: string(system), Schema: a.Schema, Allow: a.Allow})
 	if out.Cost == nil && out.Result != nil {
-		out.Cost = prices.Total(out.Usage, d.settings.Prices, func(model string) string { return model })
+		out.Cost = d.settings.Prices.Total(out.Usage, func(model string) string { return model })
 		out.Result.Cost = out.Cost
 	}
 	return out, nil

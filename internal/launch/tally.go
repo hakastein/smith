@@ -3,6 +3,7 @@ package launch
 import (
 	"fmt"
 	"regexp"
+	"time"
 
 	"github.com/hakastein/smith/agent"
 )
@@ -43,6 +44,9 @@ func Read(p *agent.Process, t *agent.Telemetry, parse func(line []byte) ([]*agen
 func NewTally(t *agent.Telemetry) *Tally { return &Tally{t: t} }
 
 func (y *Tally) Add(e *agent.Event) {
+	if e.Time.IsZero() {
+		e.Time = time.Now()
+	}
 	y.t.Accept(e)
 	y.events = append(y.events, e)
 	if e.Result != nil {
@@ -61,11 +65,7 @@ func (y *Tally) Add(e *agent.Event) {
 	if e.Turn != nil {
 		if u := e.Turn.Usage; u != nil {
 			y.sawUsage = true
-			y.usage.InputTokens += u.InputTokens
-			y.usage.OutputTokens += u.OutputTokens
-			y.usage.CacheReadInputTokens += u.CacheReadInputTokens
-			y.usage.CacheCreationInputTokens += u.CacheCreationInputTokens
-			y.usage.ReasoningOutputTokens += u.ReasoningOutputTokens
+			y.usage.Add(*u)
 			if e.Parent == "" {
 				y.contextTokens = max(y.contextTokens, u.InputTokens+u.CacheReadInputTokens+u.CacheCreationInputTokens)
 			}
