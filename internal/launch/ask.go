@@ -11,10 +11,15 @@ import (
 	"github.com/hakastein/smith/agent"
 )
 
+// askTimeout ограничивает весь обмен с CLI: запуск, запрос и ответ.
 const askTimeout = time.Minute
 
-// Ask — строка stdout, которую принял answer. CLI на EOF stdin может выйти раньше ответа, поэтому stdin не
-// закрывается, а после ответа убивается вся группа процессов.
+// Ask запускает CLI path с аргументами args и окружением env, пишет в его stdin строки lines и возвращает первую
+// строку stdout, которую принял answer.
+//
+// stdin остаётся открытым до ответа: по EOF CLI может завершиться, не ответив. Получив ответ, Ask убивает группу
+// процессов CLI. Пустой env — окружение текущего процесса. Ask возвращает ошибку, если CLI не запустился, закрыл
+// вывод без принятой строки или не ответил за askTimeout.
 func Ask(ctx context.Context, path string, args, env []string, lines []string, answer func(line []byte) bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()

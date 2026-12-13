@@ -12,18 +12,21 @@ import (
 	"github.com/hakastein/smith/internal/launch"
 )
 
+// rateLimitsRequest — сообщения JSON-RPC, после которых codex app-server отвечает о лимитах на запрос с id 2.
 var rateLimitsRequest = []string{
 	`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"smith","version":"0"}}}`,
 	`{"jsonrpc":"2.0","method":"initialized"}`,
 	`{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}`,
 }
 
+// appWindow — окно в ответе account/rateLimits/read: сброс в unix-секундах.
 type appWindow struct {
 	UsedPercent        float64 `json:"usedPercent"`
 	WindowDurationMins *int64  `json:"windowDurationMins"`
 	ResetsAt           *int64  `json:"resetsAt"`
 }
 
+// rateLimitsResponse — ответ JSON-RPC на account/rateLimits/read: result или error.
 type rateLimitsResponse struct {
 	ID    *int `json:"id"`
 	Error *struct {
@@ -38,8 +41,13 @@ type rateLimitsResponse struct {
 	} `json:"result"`
 }
 
-// Limits — окна подписки входа codex в env по account/rateLimits/read у app-server. model не влияет: окна у
-// подписки общие.
+// Limits — окна подписки, под которой вошёл codex из settings, с окружением env (nil — окружение процесса).
+//
+// Окна называются по длине, как в Outcome.Limits запуска: five_hour, seven_day, иначе <минуты>_minutes. Status равен
+// rejected, а Reason — типу исчерпанного лимита, когда codex его называет. Лимиты отдаёт `codex app-server` на
+// account/rateLimits/read без промпта: токены не тратятся. model не влияет — окна общие для всей подписки.
+//
+// Ошибка — app-server не ответил или ответил ошибкой.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
 	args := append(slices.Clone(settings.Args), "-c", noUpdateCheck, "app-server")
 	line, err := launch.Ask(ctx, settings.Bin, args, env, rateLimitsRequest, func(line []byte) bool {
@@ -74,6 +82,7 @@ func Limits(ctx context.Context, settings drivers.Settings, env []string, model 
 	return out, nil
 }
 
+// windowName называет окно codex по его длине в минутах; nil — окно без длины.
 func windowName(minutes *int64) string {
 	if minutes == nil {
 		return "window"

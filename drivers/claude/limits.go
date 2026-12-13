@@ -13,17 +13,20 @@ import (
 	"github.com/hakastein/smith/internal/launch"
 )
 
+// usageRequest — control-запросы stream-json, после которых Claude Code отвечает о лимитах на request_id usage.
 var usageRequest = []string{
 	`{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}`,
 	`{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}`,
 }
 
+// usageWindow — окно в rate_limits ответа get_usage: использование в процентах, сброс в RFC 3339.
 type usageWindow struct {
 	Utilization        *float64 `json:"utilization"`
 	UtilizationPrecise *float64 `json:"utilization_precise"`
 	ResetsAt           string   `json:"resets_at"`
 }
 
+// usageResponse — control_response на get_usage. Окна без utilization (null) в ответе есть, но не действуют.
 type usageResponse struct {
 	Type     string `json:"type"`
 	Response struct {
@@ -37,8 +40,13 @@ type usageResponse struct {
 	} `json:"response"`
 }
 
-// Limits — окна подписки входа claude в env по control-запросу get_usage: без промпта токены не тратятся.
-// model не влияет: окна у подписки общие.
+// Limits — окна подписки, под которой вошёл Claude Code из settings, с окружением env (nil — окружение процесса).
+//
+// Окна называются как в ответе CLI: five_hour, seven_day и недельные окна отдельных моделей вроде seven_day_opus.
+// Status равен rejected, когда хоть одно окно израсходовано. CLI отвечает на control-запрос get_usage без промпта:
+// токены не тратятся, сессия не сохраняется, хуки не запускаются. model не влияет — окна общие для всей подписки.
+//
+// Ошибка — CLI не ответил, вошёл не по подписке или не назвал ни одного окна.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
 	if env == nil {
 		env = os.Environ()
