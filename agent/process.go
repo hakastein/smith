@@ -12,11 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
-
-	"golang.org/x/sys/unix"
 )
 
 // Command — процесс этапа: программа, аргументы, окружение, рабочий каталог и задание в stdin.
@@ -195,9 +192,9 @@ func (p *Process) Wait() Exit {
 	if p.stdout != nil {
 		p.cmd.Wait() // исход — в ProcessState: код или сигнал
 		// Фоновые потомки остаются жить после выхода процесса.
-		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
-		if status, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			exit.Signal = unix.SignalName(status.Signal())
+		_ = killGroup(p.cmd.Process.Pid)
+		if signal := signalName(p.cmd.ProcessState); signal != "" {
+			exit.Signal = signal
 		} else {
 			code := p.cmd.ProcessState.ExitCode()
 			exit.Code = &code
@@ -213,14 +210,8 @@ func (p *Process) Wait() Exit {
 // завершает всю группу (обёртка или git могут оставить дочерние команды), а
 // ожидание труб после этого ограничено.
 func Group(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
+	setGroup(cmd)
+	cmd.Cancel = func() error { return killGroup(cmd.Process.Pid) }
 	// Трубы может держать потомок, ушедший из группы.
 	cmd.WaitDelay = time.Second
 }
