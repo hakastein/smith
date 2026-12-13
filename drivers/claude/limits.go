@@ -53,7 +53,9 @@ func Limits(ctx context.Context, settings drivers.Settings, env []string, model 
 	}
 	args := append(slices.Clone(settings.Args), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--verbose", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`)
-	line, err := launch.Ask(ctx, settings.Bin, args, append(slices.Clone(env), "DISABLE_AUTOUPDATER=1"), usageRequest,
+	cmd := agent.Command{Path: settings.Bin, Argv: args, Env: append(slices.Clone(env), "DISABLE_AUTOUPDATER=1"),
+		Timeout: time.Minute}
+	line, err := launch.Request(ctx, cmd, usageRequest,
 		func(line []byte) bool {
 			var r usageResponse
 			return json.Unmarshal(line, &r) == nil && r.Type == "control_response" && r.Response.RequestID == "usage"

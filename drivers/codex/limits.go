@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
@@ -50,7 +51,8 @@ type rateLimitsResponse struct {
 // Ошибка — app-server не ответил или ответил ошибкой.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
 	args := append(slices.Clone(settings.Args), "-c", noUpdateCheck, "app-server")
-	line, err := launch.Ask(ctx, settings.Bin, args, env, rateLimitsRequest, func(line []byte) bool {
+	cmd := agent.Command{Path: settings.Bin, Argv: args, Env: env, Timeout: time.Minute}
+	line, err := launch.Request(ctx, cmd, rateLimitsRequest, func(line []byte) bool {
 		var r rateLimitsResponse
 		return json.Unmarshal(line, &r) == nil && r.ID != nil && *r.ID == 2
 	})
