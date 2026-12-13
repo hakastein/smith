@@ -84,7 +84,7 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 		out.Cost = c.settings.Prices.Total(out.Usage, baseModel)
 		out.Result.Cost = out.Cost
 	}
-	if out.Limits, err = c.limits(ctx, cmd, a.Model); err != nil {
+	if out.Limits, err = Limits(ctx, c.settings, cmd.Env, a.Model); err != nil {
 		t.Logger().Warn("лимиты подписки не прочитаны", "err", err)
 	}
 	if id := sessionID(out); a.SessionDir != "" && id != "" {
@@ -117,11 +117,21 @@ type usageReport struct {
 
 var usageWindows = map[string]string{"5h": "five_hour", "weekly": "seven_day"}
 
-func (c *Driver) limits(ctx context.Context, run agent.Command, model string) (*agent.Limits, error) {
+// Limits — окна квоты, под которой вошёл agy из settings, с окружением env (nil — окружение процесса).
+//
+// У моделей Gemini и у остальных моделей квоты раздельные: model с префиксом gemini- выбирает окна Gemini, любой
+// другой, пустой тоже, — окна остальных моделей. Окна называются five_hour и seven_day. Status равен rejected, когда
+// окно израсходовано. Limits не тратит токенов.
+//
+// Ошибка — agy не ответил или не назвал окон квоты model.
+func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
+	if env == nil {
+		env = os.Environ()
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, run.Path, append(slices.Clone(c.settings.Args), "usage", "--json")...)
-	cmd.Env = run.Env
+	cmd := exec.CommandContext(ctx, settings.Bin, append(slices.Clone(settings.Args), "usage", "--json")...)
+	cmd.Env = append(slices.Clone(env), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	agent.Group(cmd)
 	data, err := cmd.Output()
 	if err != nil {
