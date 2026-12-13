@@ -13,7 +13,6 @@ import (
 	"github.com/hakastein/smith/internal/launch"
 )
 
-// usageRequest — control-запросы stream-json, после которых Claude Code отвечает о лимитах на request_id usage.
 var usageRequest = []string{
 	`{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}`,
 	`{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}`,

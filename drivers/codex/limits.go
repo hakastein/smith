@@ -13,7 +13,6 @@ import (
 	"github.com/hakastein/smith/internal/launch"
 )
 
-// rateLimitsRequest — сообщения JSON-RPC, после которых codex app-server отвечает о лимитах на запрос с id 2.
 var rateLimitsRequest = []string{
 	`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"smith","version":"0"}}}`,
 	`{"jsonrpc":"2.0","method":"initialized"}`,
