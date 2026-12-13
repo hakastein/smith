@@ -45,11 +45,12 @@ type rateLimitsResponse struct {
 // Limits — окна подписки, под которой вошёл codex из settings, с окружением env (nil — окружение процесса).
 //
 // Окна называются по длине, как в Outcome.Limits запуска: five_hour, seven_day, иначе <минуты>_minutes. Status равен
-// rejected, а Reason — типу исчерпанного лимита, когда codex его называет. Лимиты отдаёт `codex app-server` на
-// account/rateLimits/read без промпта: токены не тратятся. model не влияет — окна общие для всей подписки.
+// rejected, а Reason — типу исчерпанного лимита, когда codex его называет. Limits не тратит токенов. model не влияет:
+// окна общие для всей подписки.
 //
-// Ошибка — app-server не ответил или ответил ошибкой.
+// Ошибка — codex не ответил или ответил ошибкой.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
+	// Лимиты codex отдаёт без промпта только app-server, на account/rateLimits/read.
 	args := append(slices.Clone(settings.Args), "-c", noUpdateCheck, "app-server")
 	cmd := agent.Command{Path: settings.Bin, Argv: args, Env: env, Timeout: time.Minute}
 	line, err := launch.Request(ctx, cmd, rateLimitsRequest, func(line []byte) bool {

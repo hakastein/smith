@@ -121,9 +121,9 @@ var usageWindows = map[string]string{"5h": "five_hour", "weekly": "seven_day"}
 //
 // У моделей Gemini и у остальных моделей квоты раздельные: model с префиксом gemini- выбирает окна Gemini, любой
 // другой, пустой тоже, — окна остальных моделей. Окна называются five_hour и seven_day. Status равен rejected, когда
-// окно израсходовано. Лимиты отдаёт `agy usage --json` без промпта: токены не тратятся.
+// окно израсходовано. Limits не тратит токенов.
 //
-// Ошибка — команда не выполнилась или в отчёте нет окон группы model.
+// Ошибка — agy не ответил или не назвал окон квоты model.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
 	if env == nil {
 		env = os.Environ()

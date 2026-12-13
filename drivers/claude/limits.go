@@ -42,15 +42,16 @@ type usageResponse struct {
 
 // Limits — окна подписки, под которой вошёл Claude Code из settings, с окружением env (nil — окружение процесса).
 //
-// Окна называются как в ответе CLI: five_hour, seven_day и недельные окна отдельных моделей вроде seven_day_opus.
-// Status равен rejected, когда хоть одно окно израсходовано. CLI отвечает на control-запрос get_usage без промпта:
-// токены не тратятся, сессия не сохраняется, хуки не запускаются. model не влияет — окна общие для всей подписки.
+// Окна называются five_hour, seven_day и по именам недельных окон отдельных моделей, вроде seven_day_opus. Status
+// равен rejected, когда хоть одно окно израсходовано. Limits не тратит токенов, не сохраняет сессию и не запускает
+// хуков. model не влияет: окна общие для всей подписки.
 //
 // Ошибка — CLI не ответил, вошёл не по подписке или не назвал ни одного окна.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
 	if env == nil {
 		env = os.Environ()
 	}
+	// Без промпта CLI отвечает только на control-запрос get_usage.
 	args := append(slices.Clone(settings.Args), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--verbose", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`)
 	cmd := agent.Command{Path: settings.Bin, Argv: args, Env: append(slices.Clone(env), "DISABLE_AUTOUPDATER=1"),
