@@ -264,6 +264,18 @@ Claude Code записывает один ответ модели несколь
 
 Журнал Antigravity не хранит запись в кэш и токены рассуждения.
 
+## Лимиты подписки
+
+Пакеты `claude`, `codex` и `antigravity` спрашивают у своего CLI окна подписки его входа сейчас:
+
+```go
+limits, err := claude.Limits(ctx, drivers.Settings{Bin: "claude"}, nil, model)
+```
+
+Окна называются `five_hour` и `seven_day`; у Claude Code к ним добавляются недельные окна отдельных моделей. Claude Code
+отвечает на control-запрос `get_usage`, codex — на `account/rateLimits/read` у `app-server`, agy — командой `usage`;
+промпта нет, токены не тратятся. У agy окна свои для моделей Gemini и остальных: группу выбирает `model`.
+
 ## Разработка
 
 ```bash

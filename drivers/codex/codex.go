@@ -170,14 +170,7 @@ func sessionLimits(records []sessionRecord) *agent.Limits {
 			if w == nil {
 				continue
 			}
-			name := "window"
-			if w.WindowMinutes != nil {
-				name = fmt.Sprintf("%d_minutes", *w.WindowMinutes)
-				if known, ok := codexWindows[*w.WindowMinutes]; ok {
-					name = known
-				}
-			}
-			out.Windows[name] = agent.Window{UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt}
+			out.Windows[windowName(w.WindowMinutes)] = agent.Window{UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt}
 		}
 		return out
 	}

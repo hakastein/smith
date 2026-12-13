@@ -1,0 +1,90 @@
+package claude
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/hakastein/smith/agent"
+	"github.com/hakastein/smith/drivers"
+	"github.com/hakastein/smith/internal/launch"
+)
+
+var usageRequest = []string{
+	`{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}`,
+	`{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}`,
+}
+
+type usageWindow struct {
+	Utilization        *float64 `json:"utilization"`
+	UtilizationPrecise *float64 `json:"utilization_precise"`
+	ResetsAt           string   `json:"resets_at"`
+}
+
+type usageResponse struct {
+	Type     string `json:"type"`
+	Response struct {
+		Subtype   string `json:"subtype"`
+		RequestID string `json:"request_id"`
+		Error     string `json:"error"`
+		Response  struct {
+			Available bool                       `json:"rate_limits_available"`
+			Limits    map[string]json.RawMessage `json:"rate_limits"`
+		} `json:"response"`
+	} `json:"response"`
+}
+
+// Limits — окна подписки входа claude в env по control-запросу get_usage: без промпта токены не тратятся.
+// model не влияет: окна у подписки общие.
+func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
+	if env == nil {
+		env = os.Environ()
+	}
+	args := append(slices.Clone(settings.Args), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+		"--verbose", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`)
+	line, err := launch.Ask(ctx, settings.Bin, args, append(slices.Clone(env), "DISABLE_AUTOUPDATER=1"), usageRequest,
+		func(line []byte) bool {
+			var r usageResponse
+			return json.Unmarshal(line, &r) == nil && r.Type == "control_response" && r.Response.RequestID == "usage"
+		})
+	if err != nil {
+		return nil, err
+	}
+	var r usageResponse
+	if err := json.Unmarshal(line, &r); err != nil {
+		return nil, err
+	}
+	if r.Response.Subtype != "success" {
+		return nil, errors.New("claude не отдал лимиты: " + r.Response.Error)
+	}
+	if !r.Response.Response.Available {
+		return nil, errors.New("у входа claude нет лимитов подписки")
+	}
+	status := "allowed"
+	out := &agent.Limits{Status: &status, Windows: map[string]agent.Window{}}
+	for name, raw := range r.Response.Response.Limits {
+		var w usageWindow
+		if json.Unmarshal(raw, &w) != nil || w.Utilization == nil {
+			continue
+		}
+		window := agent.Window{UsedPercent: *w.Utilization}
+		if w.UtilizationPrecise != nil {
+			window.UsedPercent = *w.UtilizationPrecise
+		}
+		if at, err := time.Parse(time.RFC3339Nano, w.ResetsAt); err == nil {
+			unix := at.Unix()
+			window.ResetsAt = &unix
+		}
+		if window.UsedPercent >= 100 {
+			status = "rejected"
+		}
+		out.Windows[name] = window
+	}
+	if len(out.Windows) == 0 {
+		return nil, errors.New("в ответе claude нет окон лимитов")
+	}
+	return out, nil
+}
