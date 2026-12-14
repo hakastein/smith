@@ -59,33 +59,45 @@ func (r *Readiness) Route(name string) (gaps, warnings []LeafGap) {
 			},
 		}}, nil
 	}
-	ready, unreadyLeaves := r.evalNode(name)
-	expanded := r.expandLeafGaps(unreadyLeaves)
+	ready, failLeaves, warnLeaves := r.evalNode(name)
 	if ready {
-		return nil, expanded
+		return nil, r.expandLeafGaps(warnLeaves)
 	}
-	return expanded, nil
+	return r.expandLeafGaps(failLeaves), nil
 }
 
-func (r *Readiness) evalNode(name string) (ready bool, unreadyLeaves []string) {
+func (r *Readiness) evalNode(name string) (ready bool, failLeaves, warnLeaves []string) {
 	cn := r.graph.nodes[name]
 	if !cn.composite {
 		if r.isLeafReady(name) {
-			return true, nil
+			return true, nil, nil
 		}
-		return false, []string{name}
+		return false, []string{name}, nil
 	}
 
-	var unready []string
+	var fails, warns []string
 	anyReady := false
+	allReady := true
 	for _, cand := range cn.candidates {
-		cReady, cUnready := r.evalNode(cand)
+		cReady, cFail, cWarn := r.evalNode(cand)
 		if cReady {
 			anyReady = true
+			warns = append(warns, cWarn...)
+		} else {
+			allReady = false
+			fails = append(fails, cFail...)
 		}
-		unready = append(unready, cUnready...)
 	}
-	return anyReady, unready
+	if cn.typ == Parallel && cn.require == RequireAll {
+		if allReady {
+			return true, nil, warns
+		}
+		return false, fails, nil
+	}
+	if anyReady {
+		return true, nil, append(warns, fails...)
+	}
+	return false, fails, nil
 }
 
 func (r *Readiness) expandLeafGaps(leaves []string) []LeafGap {

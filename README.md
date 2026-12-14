@@ -287,31 +287,50 @@ limits, err := claude.Limits(ctx, drivers.Settings{Bin: "claude"}, nil, model)
 
 ## Роутер профилей
 
-Пакет `router` выбирает экземпляр `drivers.Driver` под запуск по графу из листовых профилей и композитных узлов
-`Fallback`:
+Пакет `router` выбирает экземпляр `drivers.Driver` под запуск по графу из листовых профилей, пулов `Fallback` и
+`Balance`, а также корневых маршрутов `Parallel`:
 
 ```go
 g, err := router.Compile([]router.Node{
-	{Name: "primary", Type: "claude", Settings: primarySettings, MinRemaining: 20},
-	{Name: "backup", Type: "codex", Settings: backupSettings, MinRemaining: 10},
-	{Name: "default", Type: router.Fallback, Candidates: []string{"primary", "backup"}, Scope: router.ScopeRun},
+	{Name: "claude-a", Type: "claude", Settings: claudeA, MinRemaining: 20},
+	{Name: "claude-b", Type: "claude", Settings: claudeB, MinRemaining: 20},
+	{Name: "codex-a", Type: "codex", Settings: codexA, MinRemaining: 10},
+	{Name: "codex-b", Type: "codex", Settings: codexB, MinRemaining: 10},
+	{Name: "claude-pool", Type: router.Balance, Candidates: []string{"claude-a", "claude-b"}, Scope: router.ScopeRun},
+	{Name: "codex-pool", Type: router.Balance, Candidates: []string{"codex-a", "codex-b"}, Scope: router.ScopeRun},
+	{Name: "single", Type: router.Fallback, Candidates: []string{"claude-pool", "codex-pool"}},
+	{Name: "both", Type: router.Parallel, Candidates: []string{"claude-pool", "codex-pool"}, Require: router.RequireAll},
 }, factories)
-ready := g.Check(ctx, []string{"default"}, env)
+ready := g.Check(ctx, []string{"single", "both"}, env)
 r, err := router.New(g, ready, setup, time.Now)
-out, err := r.Run(ctx, "default", modelFor, func(p router.Profile) (*agent.Outcome, error) {
+
+// Одиночный маршрут:
+out, err := r.Run(ctx, "single", modelFor, func(p router.Profile) (*agent.Outcome, error) {
 	return p.Driver.Run(ctx, argsFor(p), telemetry)
 })
+
+// Параллельный маршрут: ветки запускаются отдельными вызовами Run.
+if branches, req, ok := g.Branches("both"); ok {
+	_ = req // RequireAny или RequireAll
+	for _, branch := range branches {
+		go r.Run(ctx, branch, modelFor, attemptFor(branch))
+	}
+}
 ```
 
-- `Compile` проверяет граф без ввода-вывода (циклы, неизвестные узлы и типы, дубликаты, пороги `MinRemaining` в
-  `0..100` и область закрепления `ScopeRun`/`ScopeStage`). `Graph.Leaves` возвращает уникальные листья маршрута в
-  порядке обхода.
-- `Graph.Check` проверяет готовность достижимых листьев по одному разу (объединяя `Node.Gaps` и `Factory.Gaps`). Узел
-  `Fallback` готов, если готов хотя бы один кандидат; пробелы остальных попадают в предупреждения `Readiness.Route`.
-- `New` создаёт экземпляры только готовых листьев. Лимиты опрашиваются лениво по паре `(лист, модель)` один раз до
-  сброса окна или срока исчерпания и обновляются из `Outcome.Limits`.
+- `Compile` проверяет граф без ввода-вывода: циклы, неизвестные узлы и типы, дубликаты, пороги `MinRemaining` в
+  `0..100`, область закрепления `ScopeRun`/`ScopeStage`, условие `RequireAny`/`RequireAll`, запрет композитов внутри
+  `Balance` и запрет вложенного `Parallel`. `Graph.Leaves` возвращает уникальные листья маршрута в порядке обхода;
+  `Graph.Branches` раскрывает `Parallel` в имена веток и `Require`.
+- `Graph.Check` проверяет готовность достижимых листьев по одному разу (объединяя `Node.Gaps` и `Factory.Gaps`). Узлы
+  `Fallback`, `Balance` и `Parallel` с `RequireAny` готовы, если готов хотя бы один кандидат (пробелы остальных уходят
+  в предупреждения `Readiness.Route`); `Parallel` с `RequireAll` требует готовности всех веток.
+- `New` создаёт экземпляры только готовых листьев. Лимиты опрашиваются по паре `(лист, модель)` один раз до сброса
+  окна или срока исчерпания и обновляются из `Outcome.Limits`: `Fallback` опрашивает кандидатов лениво до первого
+  доступного, `Balance` опрашивает всех готовых кандидатов узла параллельно и выбирает наибольший остаток (при
+  равенстве — в порядке конфига; кандидаты с неизвестным остатком идут за известными).
 - При исходе `rate_limit` `Run` помечает пару исчерпанной и повторяет попытку на следующем доступном листе; при прочих
-  исходах и ошибках `attempt` повтора нет.
+  исходах и ошибках `attempt` повтора нет. Вызов `Run` на маршруте `Parallel` возвращает `ErrParallelRoute`.
 
 ## Разработка
 
