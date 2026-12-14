@@ -1,11 +1,13 @@
 package router
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -103,8 +105,12 @@ func (r *Router) Run(
 	model func(Profile) string,
 	attempt func(Profile) (*agent.Outcome, error),
 ) (*agent.Outcome, error) {
-	if _, ok := r.graph.nodes[route]; !ok {
+	cn, ok := r.graph.nodes[route]
+	if !ok {
 		return nil, fmt.Errorf("маршрут %q: %w", route, ErrUnknownNode)
+	}
+	if cn.typ == Parallel {
+		return nil, fmt.Errorf("маршрут %q: %w", route, ErrParallelRoute)
 	}
 	if model == nil {
 		return nil, errors.New("функция выбора модели не задана")
@@ -239,7 +245,10 @@ func (r *Router) selectPool(
 		}
 	}
 
-	cands := r.orderCandidates(cn)
+	cands, err := r.orderCandidates(ctx, cn, modelOf)
+	if err != nil {
+		return Profile{}, false, err
+	}
 	for _, cand := range cands {
 		if cand == pinned {
 			continue
@@ -264,8 +273,99 @@ func (r *Router) selectPool(
 }
 
 // orderCandidates возвращает кандидатов композитного узла в порядке выбора.
-func (r *Router) orderCandidates(cn compiledNode) []string {
-	return cn.candidates
+func (r *Router) orderCandidates(
+	ctx context.Context,
+	cn compiledNode,
+	modelOf func(Profile) string,
+) ([]string, error) {
+	if cn.typ != Balance {
+		return cn.candidates, nil
+	}
+	return r.orderBalance(ctx, cn, modelOf)
+}
+
+// orderBalance опрашивает готовых кандидатов balance параллельно и возвращает доступных:
+// сначала с известным остатком по убыванию (при равенстве — порядок конфига), затем с неизвестным.
+func (r *Router) orderBalance(
+	ctx context.Context,
+	cn compiledNode,
+	modelOf func(Profile) string,
+) ([]string, error) {
+	type target struct {
+		leaf  compiledNode
+		prof  Profile
+		model string
+	}
+	targets := make([]target, 0, len(cn.candidates))
+	for _, cand := range cn.candidates {
+		d, ready := r.drivers[cand]
+		if !ready {
+			continue
+		}
+		leaf := r.graph.nodes[cand]
+		prof := Profile{Name: cand, Type: leaf.typ, Driver: d}
+		targets = append(targets, target{leaf: leaf, prof: prof, model: modelOf(prof)})
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(i int, t target) {
+			defer wg.Done()
+			errs[i] = r.ensureProbed(ctx, t.prof, t.model)
+		}(i, t)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	type ranked struct {
+		name  string
+		rem   float64
+		known bool
+	}
+
+	r.mu.Lock()
+	nowUnix := r.now().Unix()
+	list := make([]ranked, 0, len(targets))
+	for _, t := range targets {
+		if !r.isPairAvailableLocked(t.leaf, t.model, nowUnix) {
+			continue
+		}
+		var rem float64
+		var known bool
+		if ps := r.pairs[pairKey{leaf: t.leaf.name, model: t.model}]; ps != nil {
+			rem, known, _ = remaining(ps.limits)
+		}
+		list = append(list, ranked{name: t.leaf.name, rem: rem, known: known})
+	}
+	r.mu.Unlock()
+
+	slices.SortStableFunc(list, func(a, b ranked) int {
+		if a.known != b.known {
+			if a.known {
+				return -1
+			}
+			return 1
+		}
+		if !a.known {
+			return 0
+		}
+		return cmp.Compare(b.rem, a.rem)
+	})
+
+	out := make([]string, len(list))
+	for i, item := range list {
+		out[i] = item.name
+	}
+	return out, nil
 }
 
 func (r *Router) ensureProbed(ctx context.Context, prof Profile, model string) error {

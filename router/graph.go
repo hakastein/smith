@@ -13,8 +13,24 @@ import (
 	"github.com/hakastein/smith/drivers"
 )
 
-// Fallback — тип композитного узла, выбирающего первый доступный кандидат в порядке списка Candidates.
-const Fallback = "fallback"
+const (
+	// Fallback — тип композитного узла, выбирающего первый доступный кандидат в порядке списка Candidates.
+	Fallback = "fallback"
+	// Balance — тип композитного узла, выбирающего доступного кандидата с наибольшим остатком квоты.
+	Balance = "balance"
+	// Parallel — тип корневого узла, раскрывающего маршрут в независимые ветки.
+	Parallel = "parallel"
+)
+
+// Require задаёт условие готовности веток узла Parallel.
+type Require string
+
+const (
+	// RequireAny — маршрут готов, если готова хотя бы одна ветка.
+	RequireAny Require = "any"
+	// RequireAll — маршрут готов, только если готовы все ветки.
+	RequireAll Require = "all"
+)
 
 // Scope задаёт область закрепления выбранного кандидата композитного узла.
 type Scope string
@@ -39,8 +55,16 @@ var (
 	ErrNoCandidates = errors.New("нет кандидатов")
 	// ErrMinRemaining — порог остатка вне 0..100 или задан у композитного узла.
 	ErrMinRemaining = errors.New("некорректный порог остатка")
-	// ErrScope — неизвестная область закрепления или задана у листа.
+	// ErrScope — неизвестная область закрепления или задана у листа либо узла Parallel.
 	ErrScope = errors.New("некорректная область закрепления")
+	// ErrRequire — неизвестное условие готовности или задано не у узла Parallel.
+	ErrRequire = errors.New("некорректное условие готовности")
+	// ErrParallelNested — узел Parallel указан кандидатом другого узла.
+	ErrParallelNested = errors.New("parallel допускается только в корне маршрута")
+	// ErrBalanceCandidate — узел Balance ссылается на композитный узел.
+	ErrBalanceCandidate = errors.New("кандидатом balance может быть только лист")
+	// ErrParallelRoute — вызов Run на маршруте Parallel.
+	ErrParallelRoute = errors.New("маршрут parallel запускается по веткам")
 	// ErrLeafFields — у листа заданы поля композита или у композита заданы поля листа.
 	ErrLeafFields = errors.New("несовместимые поля узла")
 )
@@ -48,7 +72,7 @@ var (
 // Node — узел графа. Лист — экземпляр драйвера Type из Factories; композит — стратегия над Candidates.
 type Node struct {
 	Name string
-	Type string // имя драйвера из Factories или Fallback
+	Type string // имя драйвера из Factories, Fallback, Balance или Parallel
 	// лист
 	Settings     drivers.Settings
 	MinRemaining float64 // 0..100, процент остатка, ниже которого лист не выбирается
@@ -56,7 +80,8 @@ type Node struct {
 	Gaps []drivers.Gap
 	// композит
 	Candidates []string
-	Scope      Scope // "" — ScopeRun
+	Scope      Scope   // только у Fallback и Balance; "" — ScopeRun
+	Require    Require // только у Parallel; "" — RequireAny
 }
 
 // Factories — драйверы, которые может назвать лист: имя → Factory.
@@ -79,12 +104,15 @@ type compiledNode struct {
 	gaps         []drivers.Gap
 	candidates   []string
 	scope        Scope
+	require      Require
 }
 
 // Compile проверяет граф и возвращает его неизменяемую форму. Ввода-вывода нет.
 func Compile(nodes []Node, f Factories) (*Graph, error) {
-	if _, reserved := f[Fallback]; reserved {
-		return nil, fmt.Errorf("тип %q зарезервирован: %w", Fallback, ErrUnknownType)
+	for _, reserved := range []string{Fallback, Balance, Parallel} {
+		if _, ok := f[reserved]; ok {
+			return nil, fmt.Errorf("тип %q зарезервирован: %w", reserved, ErrUnknownType)
+		}
 	}
 
 	g := &Graph{
@@ -118,8 +146,15 @@ func Compile(nodes []Node, f Factories) (*Graph, error) {
 			continue
 		}
 		for _, cand := range cn.candidates {
-			if _, ok := g.nodes[cand]; !ok {
+			target, ok := g.nodes[cand]
+			if !ok {
 				return nil, fmt.Errorf("узел %q ссылается на %q: %w", name, cand, ErrUnknownNode)
+			}
+			if target.typ == Parallel {
+				return nil, fmt.Errorf("узел %q ссылается на parallel-узел %q: %w", name, cand, ErrParallelNested)
+			}
+			if cn.typ == Balance && target.composite {
+				return nil, fmt.Errorf("узел %q ссылается на композит %q: %w", name, cand, ErrBalanceCandidate)
 			}
 		}
 	}
@@ -132,7 +167,7 @@ func Compile(nodes []Node, f Factories) (*Graph, error) {
 }
 
 func compileNode(n Node, f Factories) (compiledNode, error) {
-	if n.Type == Fallback {
+	if n.Type == Fallback || n.Type == Balance || n.Type == Parallel {
 		if len(n.Candidates) == 0 {
 			return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrNoCandidates)
 		}
@@ -142,11 +177,28 @@ func compileNode(n Node, f Factories) (compiledNode, error) {
 		if hasSettings(n.Settings) || len(n.Gaps) > 0 {
 			return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrLeafFields)
 		}
-		scope := n.Scope
-		if scope == "" {
-			scope = ScopeRun
-		} else if scope != ScopeRun && scope != ScopeStage {
-			return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrScope)
+		var scope Scope
+		var req Require
+		if n.Type == Parallel {
+			if n.Scope != "" {
+				return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrScope)
+			}
+			req = n.Require
+			if req == "" {
+				req = RequireAny
+			} else if req != RequireAny && req != RequireAll {
+				return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrRequire)
+			}
+		} else {
+			if n.Require != "" {
+				return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrRequire)
+			}
+			scope = n.Scope
+			if scope == "" {
+				scope = ScopeRun
+			} else if scope != ScopeRun && scope != ScopeStage {
+				return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrScope)
+			}
 		}
 		seen := make(map[string]struct{}, len(n.Candidates))
 		for _, c := range n.Candidates {
@@ -164,6 +216,7 @@ func compileNode(n Node, f Factories) (compiledNode, error) {
 			composite:  true,
 			candidates: slices.Clone(n.Candidates),
 			scope:      scope,
+			require:    req,
 		}, nil
 	}
 
@@ -175,6 +228,9 @@ func compileNode(n Node, f Factories) (compiledNode, error) {
 	}
 	if n.Scope != "" {
 		return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrScope)
+	}
+	if n.Require != "" {
+		return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrRequire)
 	}
 	if math.IsNaN(n.MinRemaining) || n.MinRemaining < 0 || n.MinRemaining > 100 {
 		return compiledNode{}, fmt.Errorf("узел %q: %w", n.Name, ErrMinRemaining)
@@ -261,4 +317,14 @@ func (g *Graph) Leaves(route string) []string {
 	}
 	walk(route)
 	return out
+}
+
+// Branches — ветки маршрута route, если он Parallel: имена кандидатов в порядке конфига и require.
+// ok == false — маршрут одиночный или не найден в графе.
+func (g *Graph) Branches(route string) (branches []string, require Require, ok bool) {
+	cn, exists := g.nodes[route]
+	if !exists || cn.typ != Parallel {
+		return nil, "", false
+	}
+	return slices.Clone(cn.candidates), cn.require, true
 }
