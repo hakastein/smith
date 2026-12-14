@@ -355,3 +355,50 @@ func TestReadOnlyCLIProfileAuth(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `{"token":"profile"}`, string(data))
 }
+
+func TestDriverLimits(t *testing.T) {
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "env")
+	argvFile := filepath.Join(dir, "argv")
+	resp := `{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"usedPercent":44,"windowDurationMins":300,"resetsAt":1700003600}}}}`
+	bin := writeScript(t, dir, "codex",
+		"read -r _ && read -r _ && read -r _\n"+
+			"env -0 > '"+envFile+"'\n"+
+			"printf '%s\\0' \"$@\" > '"+argvFile+"'\n"+
+			"printf '%s\\n' '"+resp+"'\n")
+
+	profHome := t.TempDir()
+	setup := drivers.Setup{
+		Env:      map[string]string{"HOME": t.TempDir(), "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "base-key"},
+		EnvOrder: []string{"HOME", "PATH", "OPENAI_API_KEY"},
+		StageBin: dir,
+		Tmp:      dir,
+		Logger:   quiet,
+	}
+	var d drivers.Driver
+	d, err := codex.New(drivers.Settings{
+		Bin: bin,
+		Env: [][2]string{{"CODEX_HOME", profHome}},
+	}, setup)
+	require.NoError(t, err)
+
+	limits, err := d.Limits(context.Background(), "")
+	require.NoError(t, err)
+	require.NotNil(t, limits)
+	require.NotNil(t, limits.Status)
+	assert.Equal(t, "allowed", *limits.Status)
+	require.Contains(t, limits.Windows, "five_hour")
+	assert.Equal(t, 44.0, limits.Windows["five_hour"].UsedPercent)
+	require.NotNil(t, limits.Windows["five_hour"].ResetsAt)
+	assert.Equal(t, int64(1700003600), *limits.Windows["five_hour"].ResetsAt)
+
+	gotEnv := readEnv(t, envFile)
+	assert.Equal(t, profHome, gotEnv["CODEX_HOME"])
+	assert.NotContains(t, gotEnv, "OPENAI_API_KEY")
+
+	argvData, err := os.ReadFile(argvFile)
+	require.NoError(t, err)
+	gotArgv := strings.Split(strings.TrimSuffix(string(argvData), "\x00"), "\x00")
+	assert.Contains(t, gotArgv, "app-server")
+	assert.Contains(t, gotArgv, "check_for_update_on_startup=false")
+}

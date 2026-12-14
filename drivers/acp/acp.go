@@ -61,3 +61,5 @@ func (d *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	}
 	return out, nil
 }
+
+func (d *Driver) Limits(context.Context, string) (*agent.Limits, error) { return nil, nil }

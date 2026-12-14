@@ -3,11 +3,15 @@ package acp_test
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/drivers/acp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type discard struct{}
@@ -36,4 +40,28 @@ func TestBinRequired(t *testing.T) {
 	if gaps := acp.Gaps(context.Background(), drivers.Settings{}, nil); len(gaps) == 0 {
 		t.Error("нет пробела без программы агента")
 	}
+}
+
+func TestDriverLimits(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	bin := filepath.Join(dir, "agent")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755))
+
+	setup := drivers.Setup{
+		Env:      map[string]string{"HOME": t.TempDir(), "PATH": "/usr/bin:/bin"},
+		EnvOrder: []string{"HOME", "PATH"},
+		StageBin: dir,
+		Tmp:      dir,
+		Logger:   slog.New(slog.DiscardHandler),
+	}
+	var d drivers.Driver
+	d, err := acp.New(drivers.Settings{Bin: bin}, setup)
+	require.NoError(t, err)
+
+	limits, err := d.Limits(context.Background(), "any-model")
+	require.NoError(t, err)
+	assert.Nil(t, limits)
+	_, statErr := os.Stat(marker)
+	assert.ErrorIs(t, statErr, os.ErrNotExist)
 }

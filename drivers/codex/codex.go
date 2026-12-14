@@ -513,6 +513,11 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	return o, nil
 }
 
+// Limits — окна подписки входа экземпляра.
+func (c *Driver) Limits(ctx context.Context, model string) (*agent.Limits, error) {
+	return Limits(ctx, c.settings, append(slices.Clone(c.env), "CODEX_HOME="+c.codexHome()), model)
+}
+
 // keepSession сохраняет конфиг, правила и журнал сессии запуска и возвращает команду её продолжения.
 func (c *Driver) keepSession(a drivers.Args, sessionID string) (string, error) {
 	codexHome, dir := filepath.Join(c.home(a), ".codex"), a.SessionDir

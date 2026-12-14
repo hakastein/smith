@@ -280,6 +280,9 @@ limits, err := claude.Limits(ctx, drivers.Settings{Bin: "claude"}, nil, model)
 отвечает на control-запрос `get_usage`, codex — на `account/rateLimits/read` у `app-server`, agy — командой `usage`;
 промпта нет, токены не тратятся. У agy окна свои для моделей Gemini и остальных: группу выбирает `model`.
 
+У экземпляра `drivers.Driver` окна его входа (с `Settings.Env` экземпляра) отдаёт `d.Limits(ctx, model)`. У драйвера
+без квот подписки (`acp`) метод возвращает `nil` без ошибки.
+
 ## Разработка
 
 ```bash
