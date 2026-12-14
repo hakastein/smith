@@ -59,64 +59,61 @@ func (r *Readiness) Route(name string) (gaps, warnings []LeafGap) {
 			},
 		}}, nil
 	}
-	g, w := r.evalNode(name)
-	return dedupGaps(g), dedupGaps(w)
+	ready, unreadyLeaves := r.evalNode(name)
+	expanded := r.expandLeafGaps(unreadyLeaves)
+	if ready {
+		return nil, expanded
+	}
+	return expanded, nil
 }
 
-func (r *Readiness) evalNode(name string) (gaps, warnings []LeafGap) {
+func (r *Readiness) evalNode(name string) (ready bool, unreadyLeaves []string) {
 	cn := r.graph.nodes[name]
 	if !cn.composite {
-		lg := r.leafGaps[name]
-		if len(lg) > 0 {
-			return lg, nil
+		if r.isLeafReady(name) {
+			return true, nil
 		}
-		return nil, nil
+		return false, []string{name}
 	}
 
-	var allGaps []LeafGap
-	var readyWarnings []LeafGap
-	var unreadyGaps []LeafGap
+	var unready []string
 	anyReady := false
-
 	for _, cand := range cn.candidates {
-		cg, cw := r.evalNode(cand)
-		if len(cg) == 0 {
+		cReady, cUnready := r.evalNode(cand)
+		if cReady {
 			anyReady = true
-			readyWarnings = append(readyWarnings, cw...)
-		} else {
-			unreadyGaps = append(unreadyGaps, cg...)
-			allGaps = append(allGaps, cg...)
 		}
+		unready = append(unready, cUnready...)
 	}
+	return anyReady, unready
+}
 
-	if anyReady {
-		return nil, append(unreadyGaps, readyWarnings...)
+func (r *Readiness) expandLeafGaps(leaves []string) []LeafGap {
+	if len(leaves) == 0 {
+		return nil
 	}
-	return allGaps, nil
+	seen := make(map[string]bool, len(leaves))
+	var out []LeafGap
+	for _, leaf := range leaves {
+		if seen[leaf] {
+			continue
+		}
+		seen[leaf] = true
+		if !r.checked[leaf] {
+			out = append(out, LeafGap{
+				Leaf: leaf,
+				Gap: drivers.Gap{
+					ID:      "route",
+					Message: fmt.Sprintf("лист %q не проверялся", leaf),
+				},
+			})
+			continue
+		}
+		out = append(out, r.leafGaps[leaf]...)
+	}
+	return out
 }
 
 func (r *Readiness) isLeafReady(name string) bool {
 	return r.checked[name] && len(r.leafGaps[name]) == 0
-}
-
-type gapKey struct {
-	leaf string
-	id   string
-}
-
-func dedupGaps(in []LeafGap) []LeafGap {
-	if len(in) <= 1 {
-		return in
-	}
-	seen := make(map[gapKey]struct{}, len(in))
-	out := make([]LeafGap, 0, len(in))
-	for _, g := range in {
-		k := gapKey{leaf: g.Leaf, id: g.ID}
-		if _, ok := seen[k]; ok {
-			continue
-		}
-		seen[k] = struct{}{}
-		out = append(out, g)
-	}
-	return out
 }

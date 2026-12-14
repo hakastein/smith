@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 
 	"github.com/hakastein/smith/drivers"
@@ -189,17 +190,16 @@ func compileNode(n Node, f Factories) (compiledNode, error) {
 }
 
 func hasSettings(s drivers.Settings) bool {
-	return s.Bin != "" || len(s.Args) > 0 || len(s.Env) > 0 || len(s.Readable) > 0 || len(s.Prices) > 0
+	return !reflect.DeepEqual(s, drivers.Settings{})
 }
 
 func cloneSettings(s drivers.Settings) drivers.Settings {
-	return drivers.Settings{
-		Bin:      s.Bin,
-		Args:     slices.Clone(s.Args),
-		Env:      slices.Clone(s.Env),
-		Readable: slices.Clone(s.Readable),
-		Prices:   maps.Clone(s.Prices),
-	}
+	out := s
+	out.Args = slices.Clone(s.Args)
+	out.Env = slices.Clone(s.Env)
+	out.Readable = slices.Clone(s.Readable)
+	out.Prices = maps.Clone(s.Prices)
+	return out
 }
 
 func checkCycles(g *Graph) error {

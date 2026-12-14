@@ -15,8 +15,8 @@ import (
 
 // Profile — лист, выбранный под попытку.
 type Profile struct {
-	Name   string
-	Type   string
+	Name   string // имя листа в графе
+	Type   string // тип драйвера из Factories
 	Driver drivers.Driver
 }
 
@@ -106,11 +106,11 @@ func (r *Router) Run(
 	if _, ok := r.graph.nodes[route]; !ok {
 		return nil, fmt.Errorf("маршрут %q: %w", route, ErrUnknownNode)
 	}
+	if model == nil {
+		return nil, errors.New("функция выбора модели не задана")
+	}
 	if attempt == nil {
 		return nil, errors.New("обработчик попытки не задан")
-	}
-	if model == nil {
-		model = func(Profile) string { return "" }
 	}
 
 	// Кэш модели по имени листа в пределах одного Run, чтобы model вызывалась не чаще раза на лист.
@@ -160,7 +160,7 @@ func (r *Router) Run(
 			return nil, err
 		}
 		if out == nil {
-			return nil, nil
+			return nil, errors.New("попытка вернула пустой исход")
 		}
 
 		r.recordOutcome(prof.Name, m, out)
@@ -239,11 +239,7 @@ func (r *Router) selectPool(
 		}
 	}
 
-	cands, err := r.orderCandidates(ctx, cn, modelOf)
-	if err != nil {
-		return Profile{}, false, err
-	}
-
+	cands := r.orderCandidates(cn)
 	for _, cand := range cands {
 		if cand == pinned {
 			continue
@@ -268,13 +264,8 @@ func (r *Router) selectPool(
 }
 
 // orderCandidates возвращает кандидатов композитного узла в порядке выбора.
-func (r *Router) orderCandidates(_ context.Context, cn compiledNode, _ func(Profile) string) ([]string, error) {
-	switch cn.typ {
-	case Fallback:
-		return cn.candidates, nil
-	default:
-		return cn.candidates, nil
-	}
+func (r *Router) orderCandidates(cn compiledNode) []string {
+	return cn.candidates
 }
 
 func (r *Router) ensureProbed(ctx context.Context, prof Profile, model string) error {
@@ -401,7 +392,24 @@ func (r *Router) pairLocked(key pairKey) *pairState {
 }
 
 func (r *Router) nearestReset(route string, modelOf func(Profile) string) *int64 {
+	type leafModel struct {
+		cn    compiledNode
+		model string
+	}
 	leaves := r.graph.Leaves(route)
+	targets := make([]leafModel, 0, len(leaves))
+	for _, name := range leaves {
+		d, ready := r.drivers[name]
+		if !ready {
+			continue
+		}
+		cn := r.graph.nodes[name]
+		targets = append(targets, leafModel{
+			cn:    cn,
+			model: modelOf(Profile{Name: name, Type: cn.typ, Driver: d}),
+		})
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -413,14 +421,8 @@ func (r *Router) nearestReset(route string, modelOf func(Profile) string) *int64
 		}
 	}
 
-	for _, name := range leaves {
-		d, ready := r.drivers[name]
-		if !ready {
-			continue
-		}
-		cn := r.graph.nodes[name]
-		m := modelOf(Profile{Name: name, Type: cn.typ, Driver: d})
-		ps := r.pairs[pairKey{leaf: name, model: m}]
+	for _, t := range targets {
+		ps := r.pairs[pairKey{leaf: t.cn.name, model: t.model}]
 		if ps == nil {
 			continue
 		}
@@ -433,7 +435,7 @@ func (r *Router) nearestReset(route string, modelOf func(Profile) string) *int64
 				if w.ResetsAt == nil {
 					continue
 				}
-				if rejected || 100-w.UsedPercent < cn.minRemaining {
+				if rejected || 100-w.UsedPercent < t.cn.minRemaining {
 					consider(*w.ResetsAt)
 				}
 			}

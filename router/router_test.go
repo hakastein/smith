@@ -488,6 +488,14 @@ func TestCheck(t *testing.T) {
 	assert.Empty(t, gaps[0].Leaf)
 	assert.Equal(t, "route", gaps[0].ID)
 	assert.Empty(t, warns)
+
+	// Непроверенный маршрут (не переданный в Check) не считается готовым.
+	uncheckedReady := g.Check(context.Background(), []string{"partial"}, nil)
+	gaps, warns = uncheckedReady.Route("bad2")
+	require.Len(t, gaps, 1)
+	assert.Equal(t, "bad2", gaps[0].Leaf)
+	assert.Equal(t, "route", gaps[0].ID)
+	assert.Empty(t, warns)
 }
 
 func TestLazyProbing(t *testing.T) {
@@ -1202,6 +1210,8 @@ func TestConcurrencySingleProbeAndPin(t *testing.T) {
 	require.NoError(t, err)
 
 	const workers = 8
+	var arrived atomic.Int32
+	allArrived := make(chan struct{})
 	results := make([]string, workers)
 	errs := make([]error, workers)
 	var wg sync.WaitGroup
@@ -1209,7 +1219,12 @@ func TestConcurrencySingleProbeAndPin(t *testing.T) {
 	for i := range workers {
 		go func(idx int) {
 			defer wg.Done()
-			_, err := r.Run(context.Background(), "root", func(router.Profile) string { return "m" }, func(p router.Profile) (*agent.Outcome, error) {
+			_, err := r.Run(context.Background(), "root", func(router.Profile) string {
+				if arrived.Add(1) == workers {
+					close(allArrived)
+				}
+				return "m"
+			}, func(p router.Profile) (*agent.Outcome, error) {
 				results[idx] = p.Name
 				return &agent.Outcome{OK: true}, nil
 			})
@@ -1218,6 +1233,7 @@ func TestConcurrencySingleProbeAndPin(t *testing.T) {
 	}
 
 	<-probeStarted
+	<-allArrived
 	close(releaseProbe)
 	wg.Wait()
 
