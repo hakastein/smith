@@ -13,6 +13,8 @@ import (
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/drivers/antigravity"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type discard struct{}
@@ -112,4 +114,72 @@ func TestNoAutoUpdate(t *testing.T) {
 			t.Errorf("%+v: AGY_CLI_DISABLE_AUTO_UPDATE=%q", sandbox, data)
 		}
 	}
+}
+
+func writeToken(t *testing.T, home, content string) {
+	t.Helper()
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "antigravity-oauth-token"), []byte(content), 0o600))
+}
+
+func TestGapsProfile(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "agy")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+
+	t.Run("токен в HOME профиля", func(t *testing.T) {
+		profHome := t.TempDir()
+		writeToken(t, profHome, "tok-prof")
+		gaps := antigravity.Gaps(context.Background(), drivers.Settings{
+			Bin: bin,
+			Env: [][2]string{{"HOME", profHome}},
+		}, map[string]string{"HOME": t.TempDir()})
+		assert.Empty(t, gaps)
+	})
+
+	t.Run("без отката на HOME окружения", func(t *testing.T) {
+		baseHome := t.TempDir()
+		writeToken(t, baseHome, "tok-base")
+		gaps := antigravity.Gaps(context.Background(), drivers.Settings{
+			Bin: bin,
+			Env: [][2]string{{"HOME", t.TempDir()}},
+		}, map[string]string{"HOME": baseHome})
+		require.Len(t, gaps, 1)
+		assert.Equal(t, "auth-antigravity", gaps[0].ID)
+	})
+}
+
+func TestProfileHomeInRun(t *testing.T) {
+	dir := t.TempDir()
+	baseHome := t.TempDir()
+	writeToken(t, baseHome, "token-A")
+	profHome := t.TempDir()
+	writeToken(t, profHome, "token-B")
+
+	copied := filepath.Join(dir, "copied-token")
+	bin := filepath.Join(dir, "agy")
+	script := "#!/bin/sh\nif [ \"$1\" = \"acp\" ]; then\n  cp \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" '" + copied + "'\nfi\n"
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+
+	setup := drivers.Setup{
+		Env:      map[string]string{"HOME": baseHome, "PATH": "/usr/bin:/bin"},
+		EnvOrder: []string{"HOME", "PATH"},
+		StageBin: dir,
+		Tmp:      dir,
+		Logger:   quiet,
+	}
+	d, err := antigravity.New(drivers.Settings{
+		Bin: bin,
+		Env: [][2]string{{"HOME", profHome}},
+	}, setup)
+	require.NoError(t, err)
+
+	telemetry := agent.NewTelemetry("stage", nil, nil, dir, discard{}, quiet)
+	defer telemetry.Close()
+	_, err = d.Run(context.Background(), drivers.Args{Name: "stage", Model: "model", Effort: "low", Cwd: dir}, telemetry)
+	require.NoError(t, err)
+
+	data, err := os.ReadFile(copied)
+	require.NoError(t, err)
+	assert.Equal(t, "token-B", string(data))
 }

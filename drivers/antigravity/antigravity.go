@@ -31,6 +31,12 @@ func init() {
 
 const tokenFile = "antigravity-oauth-token"
 
+var login = launch.Login{
+	HomeDir: filepath.Join(".gemini", "antigravity-cli"),
+	File:    tokenFile,
+	Hint:    "войдите в agy",
+}
+
 const stageAgent = "smith"
 
 var (
@@ -48,11 +54,7 @@ func Gaps(ctx context.Context, settings drivers.Settings, env map[string]string)
 	if missing := launch.BinaryGap(ctx, "antigravity", settings); missing != nil {
 		return missing
 	}
-	token := filepath.Join(cliDir(launch.HomeDir(env)), tokenFile)
-	if launch.Exists(token) {
-		return nil
-	}
-	return []drivers.Gap{{ID: "auth-antigravity", Message: "драйверу antigravity нечем авторизоваться: нет " + token + " — войдите в agy"}}
+	return login.Gap("antigravity", settings.Over(env, login.Names()))
 }
 
 // Driver запускает Antigravity CLI.
@@ -66,9 +68,10 @@ type Driver struct {
 
 // New готовит драйвер.
 func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
-	token := filepath.Join(cliDir(launch.HomeDir(setup.Env)), tokenFile)
+	names := login.Names()
+	token := login.Path(settings.Over(setup.Env, names))
 	cmp.Or(setup.Logger, slog.Default()).Info("драйвер готов", "driver", "antigravity", "bin", settings.Bin, "auth", token)
-	return &Driver{settings: settings, env: setup.Environ(settings, nil), runSkills: setup.RunSkills, tmp: setup.Tmp,
+	return &Driver{settings: settings, env: setup.Environ(settings, names), runSkills: setup.RunSkills, tmp: setup.Tmp,
 		token: token}, nil
 }
 
