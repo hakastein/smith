@@ -166,6 +166,11 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	return o, nil
 }
 
+// Limits — окна подписки входа экземпляра.
+func (c *Driver) Limits(ctx context.Context, model string) (*agent.Limits, error) {
+	return Limits(ctx, c.settings, c.env, model)
+}
+
 // command — задание уходит в stdin, а не аргументом `-p <текст>`: один аргумент
 // командной строки в Linux ограничен 128 килобайтами. SystemPromptFile — в
 // системном промпте: у запусков одной модели с одним файлом он одинаковый, и кэш,

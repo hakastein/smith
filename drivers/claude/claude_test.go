@@ -190,3 +190,149 @@ func TestDefaultWithoutProfile(t *testing.T) {
 		assert.Equal(t, `{"token":"base"}`, string(data))
 	})
 }
+
+func readArgv(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+}
+
+func TestDriverLimits(t *testing.T) {
+	t.Run("профиль экземпляра", func(t *testing.T) {
+		dir := t.TempDir()
+		envFile := filepath.Join(dir, "env")
+		argvFile := filepath.Join(dir, "argv")
+		resp := `{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":35,"resets_at":"2026-05-01T12:00:00Z"}}}}}`
+		bin := writeScript(t, dir, "claude",
+			"read -r _ && read -r _\n"+
+				"env -0 > '"+envFile+"'\n"+
+				"printf '%s\\0' \"$@\" > '"+argvFile+"'\n"+
+				"printf '%s\\n' '"+resp+"'\n")
+
+		profDir := t.TempDir()
+		setup := drivers.Setup{
+			Env:      map[string]string{"HOME": t.TempDir(), "PATH": "/usr/bin:/bin", "ANTHROPIC_API_KEY": "base-key"},
+			EnvOrder: []string{"HOME", "PATH", "ANTHROPIC_API_KEY"},
+			StageBin: dir,
+			Tmp:      dir,
+			Logger:   quiet,
+		}
+		var d drivers.Driver
+		d, err := claude.New(drivers.Settings{
+			Bin: bin,
+			Env: [][2]string{{"CLAUDE_CONFIG_DIR", profDir}},
+		}, setup)
+		require.NoError(t, err)
+
+		limits, err := d.Limits(context.Background(), "")
+		require.NoError(t, err)
+		require.NotNil(t, limits)
+		require.NotNil(t, limits.Status)
+		assert.Equal(t, "allowed", *limits.Status)
+		require.Contains(t, limits.Windows, "five_hour")
+		assert.Equal(t, 35.0, limits.Windows["five_hour"].UsedPercent)
+		require.NotNil(t, limits.Windows["five_hour"].ResetsAt)
+
+		gotEnv := readEnv(t, envFile)
+		assert.Equal(t, profDir, gotEnv["CLAUDE_CONFIG_DIR"])
+		assert.NotContains(t, gotEnv, "ANTHROPIC_API_KEY")
+		assert.Equal(t, "1", gotEnv["DISABLE_AUTOUPDATER"])
+
+		gotArgv := readArgv(t, argvFile)
+		assert.Contains(t, gotArgv, "--no-session-persistence")
+	})
+
+	t.Run("вход ключом API", func(t *testing.T) {
+		dir := t.TempDir()
+		resp := `{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":false}}}`
+		bin := writeScript(t, dir, "claude",
+			"read -r _ && read -r _\n"+
+				"printf '%s\\n' '"+resp+"'\n")
+
+		setup := drivers.Setup{
+			Env:      map[string]string{"HOME": t.TempDir(), "PATH": "/usr/bin:/bin"},
+			EnvOrder: []string{"HOME", "PATH"},
+			StageBin: dir,
+			Tmp:      dir,
+			Logger:   quiet,
+		}
+		d, err := claude.New(drivers.Settings{
+			Bin: bin,
+			Env: [][2]string{{"ANTHROPIC_API_KEY", "test-key"}},
+		}, setup)
+		require.NoError(t, err)
+
+		_, err = d.Limits(context.Background(), "")
+		require.Error(t, err)
+	})
+}
+
+func TestRunRateLimitEvent(t *testing.T) {
+	int64Ptr := func(v int64) *int64 { return &v }
+	strPtr := func(v string) *string { return &v }
+
+	cases := []struct {
+		name         string
+		line         string
+		wantStatus   *string
+		wantReason   *string
+		wantResetsAt *int64
+		wantWindows  map[string]agent.Window
+	}{
+		{
+			name:       "unifiedWindows",
+			line:       `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1700003600},"seven_day":{"utilization":0.15,"resetsAt":1700500000}}}}`,
+			wantStatus: strPtr("allowed"),
+			wantWindows: map[string]agent.Window{
+				"five_hour": {UsedPercent: 42, ResetsAt: int64Ptr(1700003600)},
+				"seven_day": {UsedPercent: 15, ResetsAt: int64Ptr(1700500000)},
+			},
+		},
+		{
+			name:         "без unifiedWindows по rateLimitType",
+			line:         `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.65,"resetsAt":1700003600}}`,
+			wantStatus:   strPtr("allowed"),
+			wantResetsAt: int64Ptr(1700003600),
+			wantWindows: map[string]agent.Window{
+				"five_hour": {UsedPercent: 65, ResetsAt: int64Ptr(1700003600)},
+			},
+		},
+		{
+			name:         "статус rejected",
+			line:         `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","errorCode":"rate_limit_exceeded","rateLimitType":"seven_day","utilization":1.0,"resetsAt":1700007200}}`,
+			wantStatus:   strPtr("rejected"),
+			wantReason:   strPtr("rate_limit_exceeded"),
+			wantResetsAt: int64Ptr(1700007200),
+			wantWindows: map[string]agent.Window{
+				"seven_day": {UsedPercent: 100, ResetsAt: int64Ptr(1700007200)},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := writeScript(t, dir, "claude", "printf '%s\\n' '"+tc.line+"'\n")
+			setup := drivers.Setup{
+				Env:      map[string]string{"HOME": t.TempDir(), "PATH": "/usr/bin:/bin"},
+				EnvOrder: []string{"HOME", "PATH"},
+				StageBin: dir,
+				Tmp:      dir,
+				Logger:   quiet,
+			}
+			d, err := claude.New(drivers.Settings{Bin: bin}, setup)
+			require.NoError(t, err)
+
+			telemetry := agent.NewTelemetry("stage", nil, nil, dir, discard{}, quiet)
+			defer telemetry.Close()
+			out, err := d.Run(context.Background(), drivers.Args{Name: "stage", Model: "model", Effort: "low", Cwd: dir}, telemetry)
+			require.NoError(t, err)
+			require.NotNil(t, out.Limits)
+			assert.Equal(t, tc.wantStatus, out.Limits.Status)
+			assert.Equal(t, tc.wantReason, out.Limits.Reason)
+			assert.Equal(t, tc.wantResetsAt, out.ResetsAt)
+			assert.Equal(t, tc.wantWindows, out.Limits.Windows)
+		})
+	}
+}

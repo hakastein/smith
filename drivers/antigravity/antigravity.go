@@ -98,6 +98,11 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	return out, nil
 }
 
+// Limits — окна квоты входа экземпляра для модели model.
+func (c *Driver) Limits(ctx context.Context, model string) (*agent.Limits, error) {
+	return Limits(ctx, c.settings, c.env, model)
+}
+
 // Суффикс уровня размышлений agy не меняет цену, поэтому для тарифа он отбрасывается.
 var levelSuffix = regexp.MustCompile(`-(low|medium|high|xhigh|max)$`)
 

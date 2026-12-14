@@ -183,3 +183,95 @@ func TestProfileHomeInRun(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "token-B", string(data))
 }
+
+func readEnv(t *testing.T, path string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	out := map[string]string{}
+	for _, entry := range strings.Split(string(data), "\x00") {
+		if entry == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(entry, "=")
+		if ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func TestDriverLimits(t *testing.T) {
+	usageJSON := `{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-main","window":"5h","remaining_fraction":0.8,"reset_time":"2026-05-01T12:00:00Z"},{"id":"3p-main","window":"5h","remaining_fraction":0.3,"reset_time":"2026-05-01T14:00:00Z"}]}]}}}`
+
+	t.Run("профиль экземпляра", func(t *testing.T) {
+		dir := t.TempDir()
+		envFile := filepath.Join(dir, "env")
+		argvFile := filepath.Join(dir, "argv")
+		bin := filepath.Join(dir, "agy")
+		script := "#!/bin/sh\n" +
+			"env -0 > '" + envFile + "'\n" +
+			"printf '%s\\0' \"$@\" > '" + argvFile + "'\n" +
+			"printf '%s\\n' '" + usageJSON + "'\n"
+		require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+
+		baseHome := t.TempDir()
+		profHome := t.TempDir()
+		setup := drivers.Setup{
+			Env:      map[string]string{"HOME": baseHome, "PATH": "/usr/bin:/bin"},
+			EnvOrder: []string{"HOME", "PATH"},
+			StageBin: dir,
+			Tmp:      dir,
+			Logger:   quiet,
+		}
+		var d drivers.Driver
+		d, err := antigravity.New(drivers.Settings{
+			Bin: bin,
+			Env: [][2]string{{"HOME", profHome}},
+		}, setup)
+		require.NoError(t, err)
+
+		limits, err := d.Limits(context.Background(), "gemini-pro")
+		require.NoError(t, err)
+		require.NotNil(t, limits)
+		require.NotNil(t, limits.Status)
+		assert.Equal(t, "allowed", *limits.Status)
+		require.Contains(t, limits.Windows, "five_hour")
+		assert.InDelta(t, 20.0, limits.Windows["five_hour"].UsedPercent, 1e-9)
+		require.NotNil(t, limits.Windows["five_hour"].ResetsAt)
+
+		gotEnv := readEnv(t, envFile)
+		assert.Equal(t, profHome, gotEnv["HOME"])
+		assert.Equal(t, "true", gotEnv["AGY_CLI_DISABLE_AUTO_UPDATE"])
+
+		argvData, err := os.ReadFile(argvFile)
+		require.NoError(t, err)
+		gotArgv := strings.Split(strings.TrimSuffix(string(argvData), "\x00"), "\x00")
+		assert.Equal(t, []string{"usage", "--json"}, gotArgv)
+	})
+
+	t.Run("группа по модели", func(t *testing.T) {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "agy")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + usageJSON + "'\n"
+		require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+
+		setup := drivers.Setup{
+			Env:      map[string]string{"HOME": t.TempDir(), "PATH": "/usr/bin:/bin"},
+			EnvOrder: []string{"HOME", "PATH"},
+			StageBin: dir,
+			Tmp:      dir,
+			Logger:   quiet,
+		}
+		d, err := antigravity.New(drivers.Settings{Bin: bin}, setup)
+		require.NoError(t, err)
+
+		gemini, err := d.Limits(context.Background(), "gemini-pro")
+		require.NoError(t, err)
+		other, err := d.Limits(context.Background(), "claude-sonnet")
+		require.NoError(t, err)
+
+		assert.InDelta(t, 20.0, gemini.Windows["five_hour"].UsedPercent, 1e-9)
+		assert.InDelta(t, 70.0, other.Windows["five_hour"].UsedPercent, 1e-9)
+	})
+}

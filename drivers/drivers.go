@@ -18,6 +18,9 @@ import (
 // возвращается готовым; ошибка — запуск не подготовить, прогон дальше не идёт.
 type Driver interface {
 	Run(ctx context.Context, a Args, t *agent.Telemetry) (*agent.Outcome, error)
+	// Limits — окна подписки, под которой вошёл этот экземпляр, для модели model; токенов не тратит. nil без
+	// ошибки — у драйвера нет квот подписки. Ошибка — опрос не удался или у входа нет окон подписки.
+	Limits(ctx context.Context, model string) (*agent.Limits, error)
 }
 
 // Factory — то, что реестр знает о драйвере: настройки по умолчанию, проверка
