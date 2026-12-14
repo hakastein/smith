@@ -20,6 +20,8 @@ smith запускает CLI агента в песочнице, выдаёт е
   запуска идут в ваш `*slog.Logger` и в ваш поток.
 - **Этапы волнами по плану.** Этапы, их скиллы, модели и порядок описываются данными, а прогон волн с отменой
   соседей и ведущим этапом даёт `stages`.
+- **Выбор профиля и failover.** Пакет `router` выбирает готовый экземпляр драйвера по графу маршрутов и остатку лимитов
+  подписки и переключает профиль при `rate_limit`.
 - **Параллельные запуски на общем кэше промпта.** Можно дождаться, когда модель начала отвечать первому запуску, и
   стартовать остальные на прогретом кэше.
 
@@ -283,13 +285,42 @@ limits, err := claude.Limits(ctx, drivers.Settings{Bin: "claude"}, nil, model)
 У экземпляра `drivers.Driver` окна его входа (с `Settings.Env` экземпляра) отдаёт `d.Limits(ctx, model)`. У драйвера
 без квот подписки (`acp`) метод возвращает `nil` без ошибки.
 
+## Роутер профилей
+
+Пакет `router` выбирает экземпляр `drivers.Driver` под запуск по графу из листовых профилей и композитных узлов
+`Fallback`:
+
+```go
+g, err := router.Compile([]router.Node{
+	{Name: "primary", Type: "claude", Settings: primarySettings, MinRemaining: 20},
+	{Name: "backup", Type: "codex", Settings: backupSettings, MinRemaining: 10},
+	{Name: "default", Type: router.Fallback, Candidates: []string{"primary", "backup"}, Scope: router.ScopeRun},
+}, factories)
+ready := g.Check(ctx, []string{"default"}, env)
+r, err := router.New(g, ready, setup, time.Now)
+out, err := r.Run(ctx, "default", modelFor, func(p router.Profile) (*agent.Outcome, error) {
+	return p.Driver.Run(ctx, argsFor(p), telemetry)
+})
+```
+
+- `Compile` проверяет граф без ввода-вывода (циклы, неизвестные узлы и типы, дубликаты, пороги `MinRemaining` в
+  `0..100` и область закрепления `ScopeRun`/`ScopeStage`). `Graph.Leaves` возвращает уникальные листья маршрута в
+  порядке обхода.
+- `Graph.Check` проверяет готовность достижимых листьев по одному разу (объединяя `Node.Gaps` и `Factory.Gaps`). Узел
+  `Fallback` готов, если готов хотя бы один кандидат; пробелы остальных попадают в предупреждения `Readiness.Route`.
+- `New` создаёт экземпляры только готовых листьев. Лимиты опрашиваются лениво по паре `(лист, модель)` один раз до
+  сброса окна или срока исчерпания и обновляются из `Outcome.Limits`.
+- При исходе `rate_limit` `Run` помечает пару исчерпанной и повторяет попытку на следующем доступном листе; при прочих
+  исходах и ошибках `attempt` повтора нет.
+
 ## Разработка
 
 ```bash
 make go   # gofmt, go vet, тесты
 ```
 
-Устройство пакетов — [ADR 1](docs/adr/0001-packages-and-api.md), драйверы на ACP — [ADR 3](docs/adr/0003-acp-drivers.md).
+Устройство пакетов — [ADR 1](docs/adr/0001-packages-and-api.md), план этапов — [ADR 2](docs/adr/0002-stage-plans.md),
+драйверы на ACP — [ADR 3](docs/adr/0003-acp-drivers.md), роутер профилей — [ADR 4](docs/adr/0004-router.md).
 
 ## Лицензия
 
