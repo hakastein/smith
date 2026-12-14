@@ -23,7 +23,13 @@ func init() {
 		New: func(s drivers.Settings, setup drivers.Setup) (drivers.Driver, error) { return New(s, setup) }})
 }
 
-var claudeAuth = []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+var login = launch.Login{
+	DirVar:  "CLAUDE_CONFIG_DIR",
+	HomeDir: ".claude",
+	File:    ".credentials.json",
+	Vars:    []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"},
+	Hint:    "claude /login",
+}
 
 // Читающие команды Claude Code пропускает сам, а их пишущие формы отбивает:
 // выписывать нужно только то, чего он read-only не считает.
@@ -73,13 +79,6 @@ func treeSkillsOff(cwd string) map[string]string {
 	return off
 }
 
-func claudeConfigDir(env map[string]string) string {
-	if d := env["CLAUDE_CONFIG_DIR"]; d != "" {
-		return d
-	}
-	return filepath.Join(launch.HomeDir(env), ".claude")
-}
-
 // Шаблон со звёздочкой — префикс, и вызов без аргументов ему не отвечает:
 // каждая команда разрешается обеими формами.
 func bashRules(allow []string) []string {
@@ -95,17 +94,7 @@ func Gaps(ctx context.Context, settings drivers.Settings, env map[string]string)
 	if missing := launch.BinaryGap(ctx, "claude", settings); missing != nil {
 		return missing
 	}
-	credentials := filepath.Join(claudeConfigDir(env), ".credentials.json")
-	for _, name := range claudeAuth {
-		if env[name] != "" {
-			return nil
-		}
-	}
-	if launch.Exists(credentials) {
-		return nil
-	}
-	return []drivers.Gap{{ID: "auth-claude", Message: "драйверу claude нечем авторизоваться: нет " + credentials +
-		" и не задана ни одна из " + strings.Join(claudeAuth, ", ") + " — claude /login"}}
+	return login.Gap("claude", settings.Over(env, login.Names()))
 }
 
 // Driver запускает Claude Code.
@@ -122,8 +111,10 @@ type Driver struct {
 // настройки, хуки и плагины разработчика в запуск не попали. Заданный снаружи
 // каталог берётся как есть — его готовил запускающий.
 func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
-	credentials := filepath.Join(claudeConfigDir(setup.Env), ".credentials.json")
-	configDir := setup.Env["CLAUDE_CONFIG_DIR"]
+	names := login.Names()
+	over := settings.Over(setup.Env, names)
+	credentials := login.Path(over)
+	configDir := over[login.DirVar]
 	if configDir == "" {
 		dir, err := os.MkdirTemp(setup.Tmp, "claude-")
 		if err != nil {
@@ -131,13 +122,13 @@ func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
 		}
 		configDir = dir
 		if launch.Exists(credentials) {
-			if err := launch.CopyFile(credentials, filepath.Join(configDir, ".credentials.json")); err != nil {
+			if err := launch.CopyFile(credentials, filepath.Join(configDir, login.File)); err != nil {
 				return nil, err
 			}
 		}
 	}
 	cmp.Or(setup.Logger, slog.Default()).Info("драйвер готов", "driver", "claude", "bin", settings.Bin, "config_dir", configDir)
-	env := setup.Environ(settings, claudeAuth)
+	env := setup.Environ(settings, names)
 	env = append(env,
 		// Потолок ожидания фоновых задач снят: верхняя граница и так есть — таймаут запуска.
 		"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0",

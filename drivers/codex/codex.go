@@ -30,7 +30,13 @@ func init() {
 		New: func(s drivers.Settings, setup drivers.Setup) (drivers.Driver, error) { return New(s, setup) }})
 }
 
-var codexAuth = []string{"CODEX_API_KEY", "OPENAI_API_KEY"}
+var login = launch.Login{
+	DirVar:  "CODEX_HOME",
+	HomeDir: ".codex",
+	File:    "auth.json",
+	Vars:    []string{"CODEX_API_KEY", "OPENAI_API_KEY"},
+	Hint:    "codex login",
+}
 
 const rulesFile = "smith.rules"
 
@@ -214,13 +220,6 @@ func sessionTotals(model, thread string, records []sessionRecord, catalog prices
 	return requests, usage, peak, &total
 }
 
-func codexHomeOf(env map[string]string) string {
-	if h := env["CODEX_HOME"]; h != "" {
-		return h
-	}
-	return filepath.Join(launch.HomeDir(env), ".codex")
-}
-
 // quoteTOML — строка TOML в форме JSON: экранирование у них общее, кроме DEL —
 // его TOML в базовой строке не пускает.
 func quoteTOML(value any) string {
@@ -365,17 +364,7 @@ func Gaps(ctx context.Context, settings drivers.Settings, env map[string]string)
 	if missing := launch.BinaryGap(ctx, "codex", settings); missing != nil {
 		return missing
 	}
-	auth := filepath.Join(codexHomeOf(env), "auth.json")
-	for _, name := range codexAuth {
-		if env[name] != "" {
-			return nil
-		}
-	}
-	if launch.Exists(auth) {
-		return nil
-	}
-	return []drivers.Gap{{ID: "auth-codex", Message: "драйверу codex нечем авторизоваться: нет " + auth +
-		" и не задана ни одна из " + strings.Join(codexAuth, ", ") + " — codex login"}}
+	return login.Gap("codex", settings.Over(env, login.Names()))
 }
 
 // Driver запускает Codex CLI.
@@ -389,13 +378,14 @@ type Driver struct {
 
 // New готовит драйвер; вход codex берёт из auth.json общего CODEX_HOME или из окружения.
 func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
-	auth := filepath.Join(codexHomeOf(setup.Env), "auth.json")
+	names := login.Names()
+	auth := login.Path(settings.Over(setup.Env, names))
 	from := "из окружения"
 	if launch.Exists(auth) {
 		from = auth
 	}
 	cmp.Or(setup.Logger, slog.Default()).Info("драйвер готов", "driver", "codex", "bin", settings.Bin, "auth", from)
-	return &Driver{settings: settings, env: setup.Environ(settings, codexAuth),
+	return &Driver{settings: settings, env: setup.Environ(settings, names),
 		runSkills: setup.RunSkills, tmp: setup.Tmp, auth: auth}, nil
 }
 

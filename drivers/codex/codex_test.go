@@ -16,6 +16,8 @@ import (
 	"github.com/hakastein/smith/drivers"
 	"github.com/hakastein/smith/drivers/codex"
 	"github.com/hakastein/smith/prices"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type discard struct{}
@@ -198,4 +200,158 @@ echo '{"type":"thread.started","thread_id":"T"}'
 	if out.Limits == nil || out.Limits.Status == nil || *out.Limits.Status != "rejected" {
 		t.Errorf("limits %+v, want rejected", out.Limits)
 	}
+}
+
+func writeScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755))
+	return path
+}
+
+func readEnv(t *testing.T, path string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	out := map[string]string{}
+	for _, entry := range strings.Split(string(data), "\x00") {
+		if entry == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(entry, "=")
+		if ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func gapIDs(gaps []drivers.Gap) []string {
+	ids := make([]string, len(gaps))
+	for i, g := range gaps {
+		ids[i] = g.ID
+	}
+	return ids
+}
+
+func TestGapsProfile(t *testing.T) {
+	bin := writeScript(t, t.TempDir(), "codex", "exit 0\n")
+
+	t.Run("каталог профиля", func(t *testing.T) {
+		profDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(profDir, "auth.json"), []byte("{}"), 0o600))
+		gaps := codex.Gaps(context.Background(), drivers.Settings{
+			Bin: bin,
+			Env: [][2]string{{"CODEX_HOME", profDir}},
+		}, map[string]string{"HOME": t.TempDir()})
+		assert.Empty(t, gaps)
+	})
+
+	t.Run("ключ профиля", func(t *testing.T) {
+		gaps := codex.Gaps(context.Background(), drivers.Settings{
+			Bin: bin,
+			Env: [][2]string{{"CODEX_API_KEY", "prof-key"}},
+		}, map[string]string{"HOME": t.TempDir()})
+		assert.Empty(t, gaps)
+	})
+
+	t.Run("без отката на окружение", func(t *testing.T) {
+		baseHome := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(baseHome, ".codex"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(baseHome, ".codex", "auth.json"), []byte("{}"), 0o600))
+		gaps := codex.Gaps(context.Background(), drivers.Settings{
+			Bin: bin,
+			Env: [][2]string{{"CODEX_HOME", t.TempDir()}},
+		}, map[string]string{"HOME": baseHome, "OPENAI_API_KEY": "base-key"})
+		assert.Equal(t, []string{"auth-codex"}, gapIDs(gaps))
+	})
+}
+
+func TestTwoInstancesIsolatedStrict(t *testing.T) {
+	dir := t.TempDir()
+	envFileA := filepath.Join(dir, "env-a")
+	envFileB := filepath.Join(dir, "env-b")
+	binA := writeScript(t, dir, "codex-a", "env -0 > '"+envFileA+"'\n")
+	binB := writeScript(t, dir, "codex-b", "env -0 > '"+envFileB+"'\n")
+
+	homeA := t.TempDir()
+	homeB := t.TempDir()
+	setup := drivers.Setup{
+		Env:      map[string]string{"HOME": t.TempDir(), "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "base-key"},
+		EnvOrder: []string{"HOME", "PATH", "OPENAI_API_KEY"},
+		StageBin: dir,
+		Tmp:      dir,
+		Logger:   quiet,
+	}
+
+	dA, err := codex.New(drivers.Settings{
+		Bin: binA,
+		Env: [][2]string{{"CODEX_HOME", homeA}, {"CODEX_API_KEY", "key-a"}},
+	}, setup)
+	require.NoError(t, err)
+	dB, err := codex.New(drivers.Settings{
+		Bin: binB,
+		Env: [][2]string{{"CODEX_HOME", homeB}, {"CODEX_API_KEY", "key-b"}},
+	}, setup)
+	require.NoError(t, err)
+
+	runOne := func(d *codex.Driver, name string) {
+		telemetry := agent.NewTelemetry(name, nil, nil, dir, discard{}, quiet)
+		defer telemetry.Close()
+		_, err := d.Run(context.Background(), drivers.Args{Name: name, Model: "model", Effort: "low", Cwd: dir}, telemetry)
+		require.NoError(t, err)
+	}
+	runOne(dA, "stage-a")
+	runOne(dB, "stage-b")
+
+	envA := readEnv(t, envFileA)
+	assert.Equal(t, homeA, envA["CODEX_HOME"])
+	assert.Equal(t, "key-a", envA["CODEX_API_KEY"])
+	assert.NotContains(t, envA, "OPENAI_API_KEY")
+
+	envB := readEnv(t, envFileB)
+	assert.Equal(t, homeB, envB["CODEX_HOME"])
+	assert.Equal(t, "key-b", envB["CODEX_API_KEY"])
+	assert.NotContains(t, envB, "OPENAI_API_KEY")
+}
+
+func TestReadOnlyCLIProfileAuth(t *testing.T) {
+	dir := t.TempDir()
+	baseHome := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(baseHome, ".codex"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(baseHome, ".codex", "auth.json"), []byte(`{"token":"base"}`), 0o600))
+
+	profHome := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(profHome, "auth.json"), []byte(`{"token":"profile"}`), 0o600))
+
+	copied := filepath.Join(dir, "copied-auth.json")
+	bin := writeScript(t, dir, "codex", `cp "$CODEX_HOME/auth.json" '`+copied+"'\n")
+
+	setup := drivers.Setup{
+		Env:      map[string]string{"HOME": baseHome, "PATH": "/usr/bin:/bin"},
+		EnvOrder: []string{"HOME", "PATH"},
+		StageBin: dir,
+		Tmp:      dir,
+		Logger:   quiet,
+	}
+	d, err := codex.New(drivers.Settings{
+		Bin: bin,
+		Env: [][2]string{{"CODEX_HOME", profHome}},
+	}, setup)
+	require.NoError(t, err)
+
+	telemetry := agent.NewTelemetry("stage", nil, nil, dir, discard{}, quiet)
+	defer telemetry.Close()
+	_, err = d.Run(context.Background(), drivers.Args{
+		Name:    "stage",
+		Model:   "model",
+		Effort:  "low",
+		Cwd:     dir,
+		Sandbox: drivers.Sandbox{ReadOnlyCLI: true},
+	}, telemetry)
+	require.NoError(t, err)
+
+	data, err := os.ReadFile(copied)
+	require.NoError(t, err)
+	assert.Equal(t, `{"token":"profile"}`, string(data))
 }
