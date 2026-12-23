@@ -2,7 +2,6 @@ package agent
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -12,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 )
 
 // Shorten — текст в одну строку не длиннее limit символов.
@@ -41,7 +39,7 @@ var commandTokens = regexp.MustCompile(`(?:\s|['"|;&()])+`)
 
 // filesIn — файлы, названные в команде: этап читает и `cat`, и `sed -n`, и
 // `grep`, поэтому список прочитанного, собранный по одному Read, показывает
-// меньше, чем было. Ошибка файловой системы, кроме несуществующего пути, — сбой.
+// меньше, чем было. Слово, для которого stat вернул ошибку, — не файл.
 func filesIn(command, cwd string) []string {
 	var found []string
 	for _, token := range commandTokens.Split(command, -1) {
@@ -52,14 +50,7 @@ func filesIn(command, cwd string) []string {
 		if !filepath.IsAbs(token) {
 			path = filepath.Join(cwd, token)
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-				continue
-			}
-			panic(err)
-		}
-		if info.Mode().IsRegular() {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 			found = append(found, relativeToCwd(path, cwd))
 		}
 	}
