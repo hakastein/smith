@@ -49,7 +49,6 @@ func TestRespondingOnStartOrEnd(t *testing.T) {
 	}
 }
 
-// Слова команды, которые не удалось проверить на диске, не мешают ни закончить этап, ни назвать прочитанные файлы.
 func TestFinishListsOnlyAccessibleFiles(t *testing.T) {
 	cwd := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(cwd, "read.go"), nil, 0o600))

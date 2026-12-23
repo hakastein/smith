@@ -37,9 +37,8 @@ func relativeToCwd(path, cwd string) string {
 
 var commandTokens = regexp.MustCompile(`(?:\s|['"|;&()])+`)
 
-// filesIn — файлы, названные в команде: этап читает и `cat`, и `sed -n`, и
-// `grep`, поэтому список прочитанного, собранный по одному Read, показывает
-// меньше, чем было. Слово, для которого stat вернул ошибку, — не файл.
+// filesIn возвращает обычные файлы из аргументов команды оболочки: агент читает их и через cat, sed, grep, минуя Read.
+// Токен не обязан быть путём, поэтому при любой ошибке os.Stat он пропускается.
 func filesIn(command, cwd string) []string {
 	var found []string
 	for _, token := range commandTokens.Split(command, -1) {
