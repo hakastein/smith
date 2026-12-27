@@ -281,6 +281,8 @@ limits, err := claude.Limits(ctx, drivers.Settings{Bin: "claude"}, nil, model)
 Окна называются `five_hour` и `seven_day`; у Claude Code к ним добавляются недельные окна отдельных моделей. Claude Code
 отвечает на control-запрос `get_usage`, codex — на `account/rateLimits/read` у `app-server`, agy — командой `usage`;
 промпта нет, токены не тратятся. У agy окна свои для моделей Gemini и остальных: группу выбирает `model`.
+С пустым `model` agy отдаёт окна всех квот: `gemini_five_hour`, `gemini_seven_day`, `claude_gpt_five_hour`,
+`claude_gpt_seven_day`.
 
 У экземпляра `drivers.Driver` окна его входа (с `Settings.Env` экземпляра) отдаёт `d.Limits(ctx, model)`. У драйвера
 без квот подписки (`acp`) метод возвращает `nil` без ошибки.
