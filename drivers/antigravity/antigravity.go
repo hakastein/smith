@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -98,7 +97,7 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	return out, nil
 }
 
-// Limits — окна квоты входа экземпляра для модели model.
+// Limits — окна квоты входа экземпляра для модели model, при пустом model — окна всех квот.
 func (c *Driver) Limits(ctx context.Context, model string) (*agent.Limits, error) {
 	return Limits(ctx, c.settings, c.env, model)
 }
@@ -125,11 +124,14 @@ type usageReport struct {
 
 var usageWindows = map[string]string{"5h": "five_hour", "weekly": "seven_day"}
 
+var quotaNames = map[string]string{"3p": "claude_gpt"}
+
 // Limits — окна квоты, под которой вошёл agy из settings, с окружением env (nil — окружение процесса).
 //
 // У моделей Gemini и у остальных моделей квоты раздельные: model с префиксом gemini- выбирает окна Gemini, любой
-// другой, пустой тоже, — окна остальных моделей. Окна называются five_hour и seven_day. Status равен rejected, когда
-// окно израсходовано. Limits не тратит токенов.
+// другой — окна остальных моделей, five_hour и seven_day. Пустой model выбирает окна всех квот, и имя окна начинается с
+// квоты: gemini_five_hour, claude_gpt_five_hour. Status равен rejected, когда хоть одно выбранное окно израсходовано.
+// Limits не тратит токенов.
 //
 // Ошибка — agy не ответил или не назвал окон квоты model.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
@@ -149,17 +151,24 @@ func Limits(ctx context.Context, settings drivers.Settings, env []string, model 
 	if err := json.Unmarshal(data, &report); err != nil {
 		return nil, err
 	}
-	group := "3p-"
-	if strings.HasPrefix(model, "gemini-") {
-		group = "gemini-"
+	group := ""
+	switch {
+	case strings.HasPrefix(model, "gemini-"):
+		group = "gemini"
+	case model != "":
+		group = "3p"
 	}
 	status := "allowed"
 	out := &agent.Limits{Status: &status, Windows: map[string]agent.Window{}}
 	for _, g := range report.Command.Data.Groups {
 		for _, b := range g.Buckets {
 			name, ok := usageWindows[b.Window]
-			if !ok || !strings.HasPrefix(b.ID, group) || b.RemainingFraction == nil {
+			quota, _, _ := strings.Cut(b.ID, "-")
+			if !ok || group != "" && quota != group || b.RemainingFraction == nil {
 				continue
+			}
+			if group == "" {
+				name = cmp.Or(quotaNames[quota], quota) + "_" + name
 			}
 			w := agent.Window{UsedPercent: (1 - *b.RemainingFraction) * 100}
 			if at, err := time.Parse(time.RFC3339, b.ResetTime); err == nil {
@@ -173,7 +182,7 @@ func Limits(ctx context.Context, settings drivers.Settings, env []string, model 
 		}
 	}
 	if len(out.Windows) == 0 {
-		return nil, errors.New("в отчёте agy usage нет окон группы " + group)
+		return nil, fmt.Errorf("в отчёте agy usage нет окон для модели %q", model)
 	}
 	return out, nil
 }

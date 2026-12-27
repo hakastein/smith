@@ -273,5 +273,11 @@ func TestDriverLimits(t *testing.T) {
 
 		assert.InDelta(t, 20.0, gemini.Windows["five_hour"].UsedPercent, 1e-9)
 		assert.InDelta(t, 70.0, other.Windows["five_hour"].UsedPercent, 1e-9)
+
+		all, err := d.Limits(context.Background(), "")
+		require.NoError(t, err)
+		require.Len(t, all.Windows, 2)
+		assert.InDelta(t, 20.0, all.Windows["gemini_five_hour"].UsedPercent, 1e-9)
+		assert.InDelta(t, 70.0, all.Windows["claude_gpt_five_hour"].UsedPercent, 1e-9)
 	})
 }
