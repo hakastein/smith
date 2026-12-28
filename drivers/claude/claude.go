@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -89,12 +90,31 @@ func bashRules(allow []string) []string {
 	return rules
 }
 
-// Gaps — чего не хватает окружению env для claude: рабочего бинарника или входа.
+// Gaps — чего не хватает окружению env для claude: рабочего бинарника или входа. В macOS вход без файла и
+// переменных — запись Keychain каталога конфигурации; недоступный Keychain (сессия SSH) — тоже пробел.
 func Gaps(ctx context.Context, settings drivers.Settings, env map[string]string) []drivers.Gap {
 	if missing := launch.BinaryGap(ctx, "claude", settings); missing != nil {
 		return missing
 	}
-	return login.Gap("claude", settings.Over(env, login.Names()))
+	over := settings.Over(env, login.Names())
+	gaps := login.Gap("claude", over)
+	kc := newKeychain(over)
+	if gaps == nil || kc == nil {
+		return gaps
+	}
+	service := serviceFor(over[login.DirVar])
+	_, err := kc.read(ctx, service)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errNoItem):
+		gaps[0].Message = "драйверу claude нечем авторизоваться: нет " + login.Path(over) + ", записи Keychain «" + service +
+			"» и ни одной из " + strings.Join(login.Vars, ", ") + " — " + login.Hint
+		return gaps
+	default:
+		return []drivers.Gap{{ID: gaps[0].ID, Message: "драйвер claude не читает вход из Keychain: " + err.Error() +
+			". В сессии SSH Keychain нужно разблокировать (security unlock-keychain) либо задать CLAUDE_CODE_OAUTH_TOKEN из claude setup-token"}}
+	}
 }
 
 // Driver запускает Claude Code.
@@ -105,29 +125,41 @@ type Driver struct {
 	tmp         string
 	configDir   string
 	credentials string
+	mirror      *mirror
+	logger      *slog.Logger
 }
 
-// New готовит драйвер: приватный CLAUDE_CONFIG_DIR с копией кредов, чтобы личные
-// настройки, хуки и плагины разработчика в запуск не попали. Заданный снаружи
-// каталог берётся как есть — его готовил запускающий.
+// New готовит драйвер: приватный CLAUDE_CONFIG_DIR с копией входа, чтобы личные
+// настройки, хуки и плагины разработчика в запуск не попали. Вход берётся из файла, а в macOS
+// без файла и переменных входа — из Keychain; обновлённый токен возвращается туда же (mirror).
+// Заданный снаружи каталог берётся как есть — его готовил запускающий.
 func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
 	names := login.Names()
 	over := settings.Over(setup.Env, names)
 	credentials := login.Path(over)
 	configDir := over[login.DirVar]
+	logger := cmp.Or(setup.Logger, slog.Default())
+	var m *mirror
 	if configDir == "" {
 		dir, err := os.MkdirTemp(setup.Tmp, "claude-")
 		if err != nil {
 			return nil, err
 		}
 		configDir = dir
-		if launch.Exists(credentials) {
-			if err := launch.CopyFile(credentials, filepath.Join(configDir, login.File)); err != nil {
+		m = &mirror{private: configDir, kc: newKeychain(over)}
+		switch {
+		case launch.Exists(credentials):
+			m.file = credentials
+		case m.kc == nil || slices.ContainsFunc(login.Vars, func(name string) bool { return over[name] != "" }):
+			m = nil
+		}
+		if m != nil {
+			if err := m.pull(context.Background()); err != nil {
 				return nil, err
 			}
 		}
 	}
-	cmp.Or(setup.Logger, slog.Default()).Info("драйвер готов", "driver", "claude", "bin", settings.Bin, "config_dir", configDir)
+	logger.Info("драйвер готов", "driver", "claude", "bin", settings.Bin, "config_dir", configDir)
 	env := setup.Environ(settings, names)
 	env = append(env,
 		// Потолок ожидания фоновых задач снят: верхняя граница и так есть — таймаут запуска.
@@ -145,11 +177,15 @@ func New(settings drivers.Settings, setup drivers.Setup) (*Driver, error) {
 		"CLAUDE_CONFIG_DIR="+configDir,
 	)
 	return &Driver{settings: settings, env: env, runSkills: setup.RunSkills, tmp: setup.Tmp, configDir: configDir,
-		credentials: credentials}, nil
+		credentials: credentials, mirror: m, logger: logger}, nil
 }
 
 // Run запускает Claude Code; журнал сессии сохраняется в a.SessionDir, если он задан.
 func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*agent.Outcome, error) {
+	if err := c.pull(ctx); err != nil {
+		return nil, err
+	}
+	defer c.push(ctx, t.Logger())
 	cmd, err := c.command(a)
 	if err != nil {
 		return nil, err
@@ -166,9 +202,30 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 	return o, nil
 }
 
-// Limits — окна подписки входа экземпляра.
+// Limits — окна подписки входа экземпляра. Опрос может обновить токен, поэтому вход сверяется как и у Run.
 func (c *Driver) Limits(ctx context.Context, model string) (*agent.Limits, error) {
+	if err := c.pull(ctx); err != nil {
+		return nil, err
+	}
+	defer c.push(ctx, c.logger)
 	return Limits(ctx, c.settings, c.env, model)
+}
+
+func (c *Driver) pull(ctx context.Context) error {
+	if c.mirror == nil {
+		return nil
+	}
+	return c.mirror.pull(ctx)
+}
+
+// push — сбой возврата входа запуск не роняет, но идёт в лог: вход пользователя после него мог устареть.
+func (c *Driver) push(ctx context.Context, logger *slog.Logger) {
+	if c.mirror == nil {
+		return
+	}
+	if err := c.mirror.push(context.WithoutCancel(ctx)); err != nil {
+		logger.Warn("обновлённый вход claude не возвращён пользователю", "err", err)
+	}
 }
 
 // command — задание уходит в stdin, а не аргументом `-p <текст>`: один аргумент
@@ -284,10 +341,15 @@ func (c *Driver) keepSession(a drivers.Args, sessionID string) (string, error) {
 	if err := launch.KeepRedacted(filepath.Join(projects, project, file), filepath.Join(dir, "projects", project, file)); err != nil {
 		return "", err
 	}
-	// Вход — из обычного места пользователя ссылкой: копия кредов в артефактах не лежит.
+	// Вход — из обычного места пользователя ссылкой: копия кредов в артефактах не лежит. Вход из Keychain
+	// идёт токеном доступа в переменной: такой запуск токен не обновляет и вход пользователя не разрывает.
 	auth := ""
-	if launch.Exists(c.credentials) {
+	switch {
+	case launch.Exists(c.credentials):
 		auth = "ln -sf " + shellescape.Quote(c.credentials) + " " + shellescape.Quote(filepath.Join(dir, ".credentials.json")) + " && "
+	case c.mirror != nil && c.mirror.file == "":
+		auth = "CLAUDE_CODE_OAUTH_TOKEN=\"$(security find-generic-password -a " + shellescape.Quote(c.mirror.kc.account) +
+			" -s " + shellescape.Quote(serviceFor("")) + " -w | plutil -extract claudeAiOauth.accessToken raw -o - -)\" "
 	}
 	return auth + "CLAUDE_CONFIG_DIR=" + shellescape.Quote(dir) + " " + c.settings.Bin + " -p --resume " + sessionID +
 		" --model " + shellescape.Quote(a.Model) + " --effort " + shellescape.Quote(a.Effort), nil
