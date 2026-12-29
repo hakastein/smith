@@ -13,9 +13,22 @@ import (
 	"github.com/hakastein/smith/internal/launch"
 )
 
+const initRequest = `{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}`
+
 var usageRequest = []string{
-	`{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}`,
+	initRequest,
 	`{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}`,
+}
+
+func controlCommand(settings drivers.Settings, env []string) agent.Command {
+	if env == nil {
+		env = os.Environ()
+	}
+	// Без промпта CLI отвечает только на control-запросы.
+	args := append(slices.Clone(settings.Args), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+		"--verbose", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`)
+	return agent.Command{Path: settings.Bin, Argv: args, Env: append(slices.Clone(env), "DISABLE_AUTOUPDATER=1"),
+		Timeout: time.Minute}
 }
 
 // usageWindow — окно в rate_limits ответа get_usage: использование в процентах, сброс в RFC 3339.
@@ -47,15 +60,7 @@ type usageResponse struct {
 //
 // Ошибка — CLI не ответил, вошёл не по подписке или не назвал ни одного окна.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
-	if env == nil {
-		env = os.Environ()
-	}
-	// Без промпта CLI отвечает только на control-запрос get_usage.
-	args := append(slices.Clone(settings.Args), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-		"--verbose", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`)
-	cmd := agent.Command{Path: settings.Bin, Argv: args, Env: append(slices.Clone(env), "DISABLE_AUTOUPDATER=1"),
-		Timeout: time.Minute}
-	line, err := launch.Request(ctx, cmd, usageRequest,
+	line, err := launch.Request(ctx, controlCommand(settings, env), usageRequest,
 		func(line []byte) bool {
 			var r usageResponse
 			return json.Unmarshal(line, &r) == nil && r.Type == "control_response" && r.Response.RequestID == "usage"
