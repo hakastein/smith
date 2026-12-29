@@ -48,7 +48,7 @@ func check(m drivers.Model, ids []string) drivers.ModelCheck {
 		}
 	}
 	if len(levels) > 0 || exact {
-		// agy печатает уровни без порядка, поэтому Offered собирается по effortLevels.
+		// Собираем Offered по effortLevels, потому что agy печатает уровни вразнобой.
 		var offered []string
 		for _, l := range effortLevels {
 			if levels[l] {
@@ -76,11 +76,12 @@ func check(m drivers.Model, ids []string) drivers.ModelCheck {
 // CheckModels спрашивает у agy из settings с окружением env (nil — окружение процесса), примет ли он каждую модель и
 // усилие из models под текущим входом. Ответы возвращаются в порядке models.
 //
-// Все модели проверяются за один запуск `agy models` без промпта, с пределом в минуту и выключенным самообновлением.
-// Принимаются полный ID модели с уровнем усилия, базовое имя с усилием или без него и модель без уровней усилий.
+// Все модели проверяются за один запуск `agy models` с пределом в минуту. CheckModels не тратит токенов. Из settings
+// берутся только Bin и Args. Усилие задаётся отдельно (gemini-4-neon и high) или в полном ID (gemini-4-neon-high); к
+// полному ID подходит только его собственное усилие. При RefusedModel в Offered — имена без усилий.
 //
-// Ошибка — agy не запустился, не ответил за минуту, вышел с ненулевым кодом (в частности, без входа) или не вернул ни
-// одной модели. При ошибке возвращается nil-срез.
+// Ошибка — agy не запустился, не ответил за минуту, вышел с ненулевым кодом (так он отвечает без входа) или не назвал
+// ни одной модели. При ошибке ответов нет ни по одной модели.
 func CheckModels(ctx context.Context, settings drivers.Settings, env []string, models []drivers.Model) ([]drivers.ModelCheck, error) {
 	data, err := query(ctx, settings, env, "models")
 	if err != nil {

@@ -24,8 +24,8 @@ type accountResponse struct {
 	RequiresOpenAIAuth bool      `json:"requiresOpenaiAuth"`
 }
 
-// signedIn требует непустого account: при null и requiresOpenaiAuth=false настроен сторонний провайдер, для которого
-// model/list отдаёт встроенный каталог OpenAI.
+// Собственного провайдера (account null, requiresOpenaiAuth false) тоже считаем ошибкой, потому что model/list отдаёт
+// для него встроенный каталог OpenAI, а не его модели.
 func (r accountResponse) signedIn() error {
 	if r.Account != nil {
 		return nil
@@ -103,12 +103,12 @@ func check(m drivers.Model, catalog []catalogModel) drivers.ModelCheck {
 // CheckModels спрашивает у codex из settings с окружением env (nil — окружение процесса), примет ли он каждую модель и
 // усилие из models под текущим входом. Ответы возвращаются в порядке models.
 //
-// Все модели проверяются за один запуск app-server без промпта, с пределом в минуту и выключенной проверкой
-// обновлений. Вход только по CODEX_API_KEY в окружении и собственный провайдер app-server не различает: CheckModels
-// возвращает ошибку.
+// Все модели проверяются за один запуск app-server с пределом в минуту. CheckModels не тратит токенов. Из settings
+// берутся только Bin и Args. Скрытые модели каталога принимаются, но в Offered не попадают.
 //
-// Ошибка — codex не запустился, не ответил за минуту, в нём нет входа, настроен собственный провайдер или запрос
-// завершился ошибкой JSON-RPC. При ошибке возвращается nil-срез.
+// Ошибка — codex не запустился, не ответил за минуту, ответил ошибкой, в нём нет входа или настроен собственный
+// провайдер. Вход только по CODEX_API_KEY из окружения — тоже ошибка, хотя запуск с ним работает: app-server не видит
+// этого ключа. При ошибке ответов нет ни по одной модели.
 func CheckModels(ctx context.Context, settings drivers.Settings, env []string, models []drivers.Model) ([]drivers.ModelCheck, error) {
 	firstPage, err := modelListCall(3, "")
 	if err != nil {

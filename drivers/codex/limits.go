@@ -23,7 +23,7 @@ var rateLimitsRequest = append(slices.Clone(appInitRequests),
 )
 
 func appServer(settings drivers.Settings, env []string) agent.Command {
-	// Без промпта codex отвечает через app-server.
+	// Запускаем app-server, потому что лимиты подписки codex без промпта отдаёт только он.
 	args := append(slices.Clone(settings.Args), "-c", noUpdateCheck, "app-server")
 	return agent.Command{Path: settings.Bin, Argv: args, Env: env, Timeout: time.Minute}
 }

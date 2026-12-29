@@ -103,7 +103,7 @@ func (c *Driver) Limits(ctx context.Context, model string) (*agent.Limits, error
 	return Limits(ctx, c.settings, c.env, model)
 }
 
-// Уровни размышлений agy по возрастанию: суффикс уровня не меняет цену и задаёт порядок Offered.
+// Уровни усилия в ID моделей agy по возрастанию: в этом порядке их перечисляет ModelCheck.Offered.
 var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 
 func splitLevel(id string) (base, level string) {
@@ -131,7 +131,7 @@ func query(ctx context.Context, settings drivers.Settings, env []string, args ..
 	agent.Group(cmd)
 	data, err := cmd.Output()
 	if err != nil {
-		// Причину отказа (например, отсутствие входа) agy пишет только в stderr.
+		// Добавляем stderr в ошибку, потому что причину отказа, например отсутствие входа, agy пишет только туда.
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			if stderr := strings.TrimRight(string(exit.Stderr), "\r\n"); strings.TrimSpace(stderr) != "" {

@@ -19,8 +19,8 @@ type account struct {
 	APIKeySource string `json:"apiKeySource"`
 }
 
-// signedIn проверяет наличие входа: по подписке CLI не шлёт tokenSource вовсе, а с ключом API ставит tokenSource "none"
-// рядом с apiKeySource.
+// Смотрим на оба поля, потому что при входе по подписке CLI не шлёт tokenSource вовсе, а с ключом API шлёт "none", как
+// и без входа.
 func (a *account) signedIn() bool {
 	if a == nil {
 		return false
@@ -100,11 +100,12 @@ func check(m drivers.Model, list []listedModel, a modelAnswer) (drivers.ModelChe
 // CheckModels спрашивает у Claude Code из settings с окружением env (nil — окружение процесса), примет ли он каждую
 // модель и усилие из models под текущим входом. Ответы возвращаются в порядке models.
 //
-// Все модели проверяются за один запуск CLI без промпта, с пределом в минуту; сессия не сохраняется, хуки и
-// самообновление выключены. Усилия проверяются, когда модель есть в списке CLI и у неё названы уровни усилий.
+// Все модели проверяются за один запуск CLI с пределом в минуту. CheckModels не тратит токенов, не сохраняет сессию и
+// не запускает хуков. Из settings берутся только Bin и Args. Усилие проверяется, только если CLI называет усилия этой
+// модели; иначе проверяется одно имя. Псевдоним вроде opus CLI принимает и с отозванным входом.
 //
-// Ошибка — CLI не запустился, не ответил за минуту, в нём нет входа или CLI отказал с кодом, отличным от not_found.
-// При ошибке возвращается nil-срез.
+// Ошибка — CLI не запустился, не ответил за минуту, в нём нет входа или он не проверил хотя бы одну модель: отказал с
+// кодом, отличным от not_found. При ошибке ответов нет ни по одной модели.
 func CheckModels(ctx context.Context, settings drivers.Settings, env []string, models []drivers.Model) ([]drivers.ModelCheck, error) {
 	requests := make([]string, 0, 1+len(models))
 	requests = append(requests, initRequest)
@@ -151,7 +152,8 @@ func CheckModels(ctx context.Context, settings drivers.Settings, env []string, m
 				ErrorCode: r.Response.ErrorCode,
 			}
 			if ans.Subtype == "success" {
-				// Принятая модель лежит в response.response.model; при отказе response.model — прежняя текущая модель.
+				// Берём model из вложенного response, потому что уровнем выше CLI пишет её только при отказе, и это прежняя
+				// модель сессии.
 				var payload struct {
 					Model string `json:"model"`
 				}
