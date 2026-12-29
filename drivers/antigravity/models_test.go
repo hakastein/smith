@@ -40,6 +40,8 @@ func TestCheckModels(t *testing.T) {
 		{"модель и усилие", drivers.Model{Name: "gemini-4-neon", Effort: "xhigh"}, drivers.ModelCheck{}},
 		{"неподдерживаемое усилие: предложены по возрастанию", drivers.Model{Name: "gemini-4-neon", Effort: "max"},
 			drivers.ModelCheck{Refused: drivers.RefusedEffort, Offered: []string{"low", "medium", "high", "xhigh"}}},
+		{"усилие есть только у другой модели", drivers.Model{Name: "gemini-4-carbon", Effort: "xhigh"},
+			drivers.ModelCheck{Refused: drivers.RefusedEffort, Offered: []string{"low", "medium", "high"}}},
 		{"у модели нет усилий", drivers.Model{Name: "gemini-pro-orchestrator"}, drivers.ModelCheck{}},
 		{"усилие для модели без усилий", drivers.Model{Name: "gemini-pro-orchestrator", Effort: "high"},
 			drivers.ModelCheck{Refused: drivers.RefusedEffort}},
