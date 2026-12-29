@@ -13,10 +13,19 @@ import (
 	"github.com/hakastein/smith/internal/launch"
 )
 
-var rateLimitsRequest = []string{
+var appInitRequests = []string{
 	`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"smith","version":"0"}}}`,
 	`{"jsonrpc":"2.0","method":"initialized"}`,
+}
+
+var rateLimitsRequest = append(slices.Clone(appInitRequests),
 	`{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}`,
+)
+
+func appServer(settings drivers.Settings, env []string) agent.Command {
+	// Запускаем app-server, потому что он без промпта отдаёт лимиты подписки, вход и каталог моделей.
+	args := append(slices.Clone(settings.Args), "-c", noUpdateCheck, "app-server")
+	return agent.Command{Path: settings.Bin, Argv: args, Env: env, Timeout: time.Minute}
 }
 
 // appWindow — окно в ответе account/rateLimits/read: сброс в unix-секундах.
@@ -49,10 +58,7 @@ type rateLimitsResponse struct {
 //
 // Ошибка — codex не ответил или ответил ошибкой.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
-	// Лимиты codex отдаёт без промпта только app-server, на account/rateLimits/read.
-	args := append(slices.Clone(settings.Args), "-c", noUpdateCheck, "app-server")
-	cmd := agent.Command{Path: settings.Bin, Argv: args, Env: env, Timeout: time.Minute}
-	line, err := launch.Request(ctx, cmd, rateLimitsRequest, func(line []byte) bool {
+	line, err := launch.Request(ctx, appServer(settings, env), rateLimitsRequest, func(line []byte) bool {
 		var r rateLimitsResponse
 		return json.Unmarshal(line, &r) == nil && r.ID != nil && *r.ID == 2
 	})

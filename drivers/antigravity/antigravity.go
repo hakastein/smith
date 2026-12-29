@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -102,10 +103,45 @@ func (c *Driver) Limits(ctx context.Context, model string) (*agent.Limits, error
 	return Limits(ctx, c.settings, c.env, model)
 }
 
-// Суффикс уровня размышлений agy не меняет цену, поэтому для тарифа он отбрасывается.
-var levelSuffix = regexp.MustCompile(`-(low|medium|high|xhigh|max)$`)
+// Уровни усилия в ID моделей agy по возрастанию: в этом порядке их перечисляет ModelCheck.Offered.
+var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 
-func baseModel(model string) string { return levelSuffix.ReplaceAllString(model, "") }
+func splitLevel(id string) (base, level string) {
+	for _, l := range effortLevels {
+		if b, ok := strings.CutSuffix(id, "-"+l); ok && b != "" {
+			return b, l
+		}
+	}
+	return id, ""
+}
+
+func baseModel(model string) string {
+	base, _ := splitLevel(model)
+	return base
+}
+
+func query(ctx context.Context, settings drivers.Settings, env []string, args ...string) ([]byte, error) {
+	if env == nil {
+		env = os.Environ()
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, settings.Bin, append(slices.Clone(settings.Args), args...)...)
+	cmd.Env = append(slices.Clone(env), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	agent.Group(cmd)
+	data, err := cmd.Output()
+	if err != nil {
+		// Добавляем stderr в ошибку, потому что причину отказа, например отсутствие входа, agy пишет только туда.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if stderr := strings.TrimRight(string(exit.Stderr), "\r\n"); strings.TrimSpace(stderr) != "" {
+				return nil, fmt.Errorf("%w: %s", err, stderr)
+			}
+		}
+		return nil, err
+	}
+	return data, nil
+}
 
 type usageReport struct {
 	Command struct {
@@ -135,15 +171,7 @@ var quotaNames = map[string]string{"3p": "claude_gpt"}
 //
 // Ошибка — agy не ответил или не назвал окон квоты model.
 func Limits(ctx context.Context, settings drivers.Settings, env []string, model string) (*agent.Limits, error) {
-	if env == nil {
-		env = os.Environ()
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, settings.Bin, append(slices.Clone(settings.Args), "usage", "--json")...)
-	cmd.Env = append(slices.Clone(env), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
-	agent.Group(cmd)
-	data, err := cmd.Output()
+	data, err := query(ctx, settings, env, "usage", "--json")
 	if err != nil {
 		return nil, err
 	}
