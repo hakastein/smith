@@ -2,7 +2,6 @@ package codex_test
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +24,14 @@ printf '%s\n' "$SECOND"
 `)
 	env := []string{"PATH=/usr/bin:/bin", "REQUESTS=" + filepath.Join(dir, "requests"), "FIRST=" + first, "SECOND=" + second}
 	return codex.CheckModels(context.Background(), drivers.Settings{Bin: bin}, env, models)
+}
+
+// sentRequests — запросы всех запусков из dir одним массивом JSON.
+func sentRequests(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "requests"))
+	require.NoError(t, err)
+	return "[" + strings.ReplaceAll(strings.TrimSpace(string(data)), "\n", ",") + "]"
 }
 
 // modelPages — ответы на model/list: страница с nextCursor и последняя.
@@ -68,21 +75,14 @@ func TestCheckModels(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) { assert.Equal(t, c.want, got[i]) })
 	}
 
-	t.Run("один запуск запрашивает обе страницы со скрытыми моделями", func(t *testing.T) {
-		requests, err := os.ReadFile(filepath.Join(dir, "requests"))
-		require.NoError(t, err)
-		var params []map[string]any
-		for line := range strings.Lines(string(requests)) {
-			var r struct {
-				Method string
-				Params map[string]any
-			}
-			require.NoError(t, json.Unmarshal([]byte(line), &r))
-			if r.Method == "model/list" {
-				params = append(params, r.Params)
-			}
-		}
-		assert.Equal(t, []map[string]any{{"includeHidden": true}, {"includeHidden": true, "cursor": "2"}}, params)
+	t.Run("один запуск запрашивает вход и обе страницы со скрытыми моделями", func(t *testing.T) {
+		assert.JSONEq(t, `[
+			{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"smith","version":"0"}}},
+			{"jsonrpc":"2.0","method":"initialized"},
+			{"jsonrpc":"2.0","id":2,"method":"account/read","params":{}},
+			{"jsonrpc":"2.0","id":3,"method":"model/list","params":{"includeHidden":true}},
+			{"jsonrpc":"2.0","id":4,"method":"model/list","params":{"includeHidden":true,"cursor":"2"}}
+		]`, sentRequests(t, dir))
 	})
 }
 
@@ -97,6 +97,7 @@ func TestCheckModelsError(t *testing.T) {
 		{"нет входа", last, `{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}`, true},
 		{"свой провайдер", last, `{"id":2,"result":{"account":null,"requiresOpenaiAuth":false}}`, true},
 		{"каталог отдан не целиком", `{"id":4,"error":{"code":-32603,"message":"internal error"}}`, signedIn, true},
+		{"codex вышел, не отдав последнюю страницу", "", signedIn, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

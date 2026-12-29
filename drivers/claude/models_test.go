@@ -15,18 +15,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// checkModels спрашивает models у подменённого claude. Тот печатает answers после первой строки запроса, а не после всех:
-// запуск на одну модель получает ответ сразу и виден в dir/launches, где строка на каждый запуск.
-func checkModels(t *testing.T, dir string, models []drivers.Model, answers []string) ([]drivers.ModelCheck, error) {
+// checkModels спрашивает models у подменённого claude со входом account; answers — его ответы на set_model. В dir он
+// оставляет запросы всех запусков (requests), окружение (env) и аргументы (argv).
+//
+// CheckModels убивает CLI, получив все ответы, поэтому ответ о последней модели ждёт её запроса: к этому времени
+// записаны все. Остальные ответы печатаются сразу, чтобы запуск на каждую модель ронял тест, а не ждал минуту.
+func checkModels(t *testing.T, dir, account string, models []drivers.Model, answers []string) ([]drivers.ModelCheck, error) {
 	t.Helper()
-	bin := writeScript(t, dir, "claude", fmt.Sprintf(`echo launch >> "$LAUNCHES"
-read -r _
-printf '%%s\n' "$ANSWERS"
-head -n %d > /dev/null
-`, len(models)))
-	env := []string{"PATH=/usr/bin:/bin", "LAUNCHES=" + filepath.Join(dir, "launches"),
-		"ANSWERS=" + strings.Join(answers, "\n")}
+	bin := writeScript(t, dir, "claude", `env -0 > "$DIR/env"
+printf '%s\0' "$@" > "$DIR/argv"
+read -r line
+printf '%s\n' "$line" >> "$DIR/requests"
+printf '%s\n' "$FIRST"
+sed "/\"$LAST_ID\"/q" >> "$DIR/requests"
+printf '%s\n' "$LAST"
+`)
+	last := len(answers) - 1
+	first := []string{initAnswer(t, account)}
+	for i, answer := range answers[:last] {
+		first = append(first, modelAnswer(i, answer))
+	}
+	slices.Reverse(first) // порядок ответов CLI не важен: их связывает request_id
+	env := []string{"PATH=/usr/bin:/bin", "DIR=" + dir, "FIRST=" + strings.Join(first, "\n"),
+		fmt.Sprintf("LAST_ID=model-%d", last), "LAST=" + modelAnswer(last, answers[last])}
 	return claude.CheckModels(context.Background(), drivers.Settings{Bin: bin}, env, models)
+}
+
+// sentRequests — запросы всех запусков из dir одним массивом JSON.
+func sentRequests(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "requests"))
+	require.NoError(t, err)
+	return "[" + strings.ReplaceAll(strings.TrimSpace(string(data)), "\n", ",") + "]"
 }
 
 func initAnswer(t *testing.T, account string) string {
@@ -72,24 +92,30 @@ func TestCheckModels(t *testing.T) {
 				Offered: []string{"default", "opus", "claude-opus-4-6", "claude-haiku-4-5-20251001"}}},
 	}
 	var models []drivers.Model
-	answers := []string{initAnswer(t, `{"subscriptionType":"Claude Max","apiProvider":"firstParty"}`)}
+	var answers []string
+	want := []string{`{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}`}
 	for i, c := range cases {
 		models = append(models, c.model)
-		answers = append(answers, modelAnswer(i, c.answer))
+		answers = append(answers, c.answer)
+		want = append(want, fmt.Sprintf(
+			`{"type":"control_request","request_id":"model-%d","request":{"subtype":"set_model","model":%q}}`, i, c.model.Name))
 	}
-	slices.Reverse(answers) // порядок ответов CLI не важен: их связывает request_id
 	dir := t.TempDir()
 
-	got, err := checkModels(t, dir, models, answers)
+	got, err := checkModels(t, dir, `{"subscriptionType":"Claude Max","apiProvider":"firstParty"}`, models, answers)
 	require.NoError(t, err)
 	require.Len(t, got, len(cases))
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) { assert.Equal(t, c.want, got[i]) })
 	}
 
-	launches, err := os.ReadFile(filepath.Join(dir, "launches"))
-	require.NoError(t, err)
-	assert.Equal(t, "launch\n", string(launches), "один запуск на все модели")
+	t.Run("один запуск спрашивает о каждой модели", func(t *testing.T) {
+		assert.JSONEq(t, "["+strings.Join(want, ",")+"]", sentRequests(t, dir))
+	})
+	t.Run("хуки и самообновление выключены", func(t *testing.T) {
+		assert.Contains(t, strings.Join(readArgv(t, filepath.Join(dir, "argv")), " "), `--settings {"disableAllHooks":true}`)
+		assert.Equal(t, "1", readEnv(t, filepath.Join(dir, "env"))["DISABLE_AUTOUPDATER"])
+	})
 }
 
 func TestCheckModelsError(t *testing.T) {
@@ -109,8 +135,7 @@ func TestCheckModelsError(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := checkModels(t, t.TempDir(), []drivers.Model{{Name: "opus"}},
-				[]string{initAnswer(t, c.account), modelAnswer(0, c.answer)})
+			got, err := checkModels(t, t.TempDir(), c.account, []drivers.Model{{Name: "opus"}}, []string{c.answer})
 			if c.wantErr {
 				assert.Error(t, err)
 				assert.Nil(t, got)
