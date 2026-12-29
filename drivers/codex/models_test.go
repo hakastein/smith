@@ -18,7 +18,7 @@ const signedIn = `{"id":2,"result":{"account":{"type":"chatgpt","planType":"pro"
 
 func checkModels(t *testing.T, dir string, models []drivers.Model, first, second string) ([]drivers.ModelCheck, error) {
 	t.Helper()
-	bin := writeScript(t, dir, "codex", `head -n 4 > "$REQUESTS"
+	bin := writeScript(t, dir, "codex", `head -n 4 >> "$REQUESTS"
 printf '%s\n' "$FIRST"
 head -n 1 >> "$REQUESTS"
 printf '%s\n' "$SECOND"
@@ -68,7 +68,7 @@ func TestCheckModels(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) { assert.Equal(t, c.want, got[i]) })
 	}
 
-	t.Run("запрошены скрытые модели и вторая страница", func(t *testing.T) {
+	t.Run("один запуск запрашивает обе страницы со скрытыми моделями", func(t *testing.T) {
 		requests, err := os.ReadFile(filepath.Join(dir, "requests"))
 		require.NoError(t, err)
 		var params []map[string]any

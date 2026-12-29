@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,12 +15,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// checkModels спрашивает models у подменённого claude: прочитав весь запрос, тот печатает answers.
-func checkModels(t *testing.T, models []drivers.Model, answers []string) ([]drivers.ModelCheck, error) {
+// checkModels спрашивает models у подменённого claude. Тот печатает answers после первой строки запроса, а не после всех:
+// запуск на одну модель получает ответ сразу и виден в dir/launches, где строка на каждый запуск.
+func checkModels(t *testing.T, dir string, models []drivers.Model, answers []string) ([]drivers.ModelCheck, error) {
 	t.Helper()
-	bin := writeScript(t, t.TempDir(), "claude",
-		fmt.Sprintf("head -n %d > /dev/null\n", 1+len(models))+`printf '%s\n' "$ANSWERS"`)
-	env := []string{"PATH=/usr/bin:/bin", "ANSWERS=" + strings.Join(answers, "\n")}
+	bin := writeScript(t, dir, "claude", fmt.Sprintf(`echo launch >> "$LAUNCHES"
+read -r _
+printf '%%s\n' "$ANSWERS"
+head -n %d > /dev/null
+`, len(models)))
+	env := []string{"PATH=/usr/bin:/bin", "LAUNCHES=" + filepath.Join(dir, "launches"),
+		"ANSWERS=" + strings.Join(answers, "\n")}
 	return claude.CheckModels(context.Background(), drivers.Settings{Bin: bin}, env, models)
 }
 
@@ -72,13 +78,18 @@ func TestCheckModels(t *testing.T) {
 		answers = append(answers, modelAnswer(i, c.answer))
 	}
 	slices.Reverse(answers) // порядок ответов CLI не важен: их связывает request_id
+	dir := t.TempDir()
 
-	got, err := checkModels(t, models, answers)
+	got, err := checkModels(t, dir, models, answers)
 	require.NoError(t, err)
 	require.Len(t, got, len(cases))
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) { assert.Equal(t, c.want, got[i]) })
 	}
+
+	launches, err := os.ReadFile(filepath.Join(dir, "launches"))
+	require.NoError(t, err)
+	assert.Equal(t, "launch\n", string(launches), "один запуск на все модели")
 }
 
 func TestCheckModelsError(t *testing.T) {
@@ -98,7 +109,7 @@ func TestCheckModelsError(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := checkModels(t, []drivers.Model{{Name: "opus"}},
+			got, err := checkModels(t, t.TempDir(), []drivers.Model{{Name: "opus"}},
 				[]string{initAnswer(t, c.account), modelAnswer(0, c.answer)})
 			if c.wantErr {
 				assert.Error(t, err)
