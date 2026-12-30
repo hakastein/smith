@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hakastein/smith/agent"
+	"github.com/hakastein/smith/drivers/antigravity/internal/modellist"
 	"github.com/hakastein/smith/internal/journal"
 	"github.com/hakastein/smith/prices"
 )
@@ -61,7 +62,7 @@ func Session(path string, from int64, catalog prices.Catalog) ([]*agent.Event, i
 		case s.Type == "PLANNER_RESPONSE" && s.Input != nil:
 			usage := agent.Usage{InputTokens: *s.Input, CacheReadInputTokens: s.CacheRead, OutputTokens: s.Output}
 			e.Turn = &agent.Turn{MessageID: strconv.Itoa(s.Index), Model: s.Model, Usage: &usage}
-			e.Turn.Cost = catalog.Cost(baseModel(s.Model), usage)
+			e.Turn.Cost = catalog.Cost(modellist.Base(s.Model), usage)
 		default:
 			if m := subagent.FindStringSubmatch(s.Content); m != nil {
 				e.Subagent = filepath.Join(brain, m[1], ".system_generated", "logs", "transcript.jsonl")

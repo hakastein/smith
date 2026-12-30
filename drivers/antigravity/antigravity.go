@@ -20,6 +20,7 @@ import (
 
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
+	"github.com/hakastein/smith/drivers/antigravity/internal/modellist"
 	"github.com/hakastein/smith/internal/acp"
 	"github.com/hakastein/smith/internal/launch"
 )
@@ -84,7 +85,7 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 		Prompt: a.Prompt, Schema: a.Schema, Allow: a.Allow, Command: commandLine, Status: apiStatus,
 		Spawn: "invoke_subagent", Child: child})
 	if out.Result != nil {
-		out.Cost = c.settings.Prices.Total(out.Usage, baseModel)
+		out.Cost = c.settings.Prices.Total(out.Usage, modellist.Base)
 		out.Result.Cost = out.Cost
 	}
 	if out.Limits, err = Limits(ctx, c.settings, cmd.Env, a.Model); err != nil {
@@ -101,23 +102,6 @@ func (c *Driver) Run(ctx context.Context, a drivers.Args, t *agent.Telemetry) (*
 // Limits — окна квоты входа экземпляра для модели model, при пустом model — окна всех квот.
 func (c *Driver) Limits(ctx context.Context, model string) (*agent.Limits, error) {
 	return Limits(ctx, c.settings, c.env, model)
-}
-
-// Уровни усилия в ID моделей agy по возрастанию: в этом порядке их перечисляет ModelCheck.Offered.
-var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
-
-func splitLevel(id string) (base, level string) {
-	for _, l := range effortLevels {
-		if b, ok := strings.CutSuffix(id, "-"+l); ok && b != "" {
-			return b, l
-		}
-	}
-	return id, ""
-}
-
-func baseModel(model string) string {
-	base, _ := splitLevel(model)
-	return base
 }
 
 func query(ctx context.Context, settings drivers.Settings, env []string, args ...string) ([]byte, error) {
