@@ -114,7 +114,7 @@ func TestModelDialogSignIn(t *testing.T) {
 
 func TestCommandSwitchesOffHooksAndUpdates(t *testing.T) {
 	cmd := control.Command(drivers.Settings{Bin: "claude"}, []string{"DISABLE_AUTOUPDATER=0"})
-	assert.Contains(t, strings.Join(cmd.Argv, " "), `--settings {"disableAllHooks":true}`)
+	assert.Equal(t, `{"disableAllHooks":true}`, cmd.Argv[slices.Index(cmd.Argv, "--settings")+1])
 	// Из повторённых переменных действует последняя.
 	assert.Equal(t, "DISABLE_AUTOUPDATER=1", cmd.Env[len(cmd.Env)-1])
 }
