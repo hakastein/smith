@@ -10,15 +10,11 @@ import (
 
 	"github.com/hakastein/smith/agent"
 	"github.com/hakastein/smith/drivers"
+	"github.com/hakastein/smith/drivers/codex/internal/appserver"
 	"github.com/hakastein/smith/internal/launch"
 )
 
-var appInitRequests = []string{
-	`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"smith","version":"0"}}}`,
-	`{"jsonrpc":"2.0","method":"initialized"}`,
-}
-
-var rateLimitsRequest = append(slices.Clone(appInitRequests),
+var rateLimitsRequest = append(appserver.Handshake(),
 	`{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}`,
 )
 
