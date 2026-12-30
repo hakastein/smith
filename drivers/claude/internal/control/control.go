@@ -1,4 +1,5 @@
-// Package control — запуск Claude Code без промпта, control-запросы к нему и разбор ответов.
+// Package control описывает запуск Claude Code без промпта, составляет control-запросы к нему и разбирает ответы.
+// Процесс запускает пакет claude.
 package control
 
 import (
@@ -16,23 +17,26 @@ import (
 	"github.com/hakastein/smith/drivers"
 )
 
-// Initialize — запрос, с которого начинается обмен; CLI отвечает на него с request_id init.
+// Initialize — control-запрос, с которого начинается любой обмен с CLI. Остальным запросам нужен другой request_id,
+// потому что по init узнаётся ответ на этот.
 const Initialize = `{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}`
 
-// Command — команда запуска CLI из settings с окружением env (nil — окружение процесса) без хуков, самообновления и
-// сохранения сессии.
+// Command возвращает команду, которая запускает Claude Code без промпта с окружением env (nil — окружение процесса) и
+// пределом в минуту. Из settings берутся только Bin и Args. С этой командой CLI не запускает хуков, не обновляет себя и
+// не сохраняет сессию.
 func Command(settings drivers.Settings, env []string) agent.Command {
 	if env == nil {
 		env = os.Environ()
 	}
-	// Без промпта CLI отвечает только на control-запросы.
+	// Не передаём промпт, чтобы CLI отвечал только на control-запросы и не тратил токенов.
 	args := append(slices.Clone(settings.Args), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--verbose", "--no-session-persistence", "--settings", `{"disableAllHooks":true}`)
 	return agent.Command{Path: settings.Bin, Argv: args, Env: append(slices.Clone(env), "DISABLE_AUTOUPDATER=1"),
 		Timeout: time.Minute}
 }
 
-// ModelDialog — обмен с CLI о моделях: вход со списком моделей и set_model на каждую спрошенную.
+// ModelDialog — один обмен с CLI о моделях. В ответе на initialize CLI называет свой вход и список моделей с их
+// усилиями, а в ответе на set_model — принял ли он спрошенную модель.
 type ModelDialog struct {
 	asked   []drivers.Model
 	init    *initResult
@@ -40,12 +44,12 @@ type ModelDialog struct {
 	checks  []drivers.ModelCheck
 }
 
-// NewModelDialog — обмен о моделях asked.
+// NewModelDialog начинает обмен о моделях asked. Для каждого запуска CLI нужен свой обмен.
 func NewModelDialog(asked []drivers.Model) *ModelDialog {
 	return &ModelDialog{asked: asked, answers: map[int]modelAnswer{}}
 }
 
-// Requests — сообщения, которые CLI получает сразу.
+// Requests возвращает все запросы обмена: initialize и по одному set_model на каждую модель.
 func (d *ModelDialog) Requests() []string {
 	requests := make([]string, 0, 1+len(d.asked))
 	requests = append(requests, Initialize)
@@ -60,8 +64,11 @@ func (d *ModelDialog) Requests() []string {
 	return requests
 }
 
-// Reply принимает строку stdout. done — ответы собраны и Checks готов; more всегда пуст. Ошибка — CLI не ответил на
-// initialize, в нём нет входа или он не проверил хотя бы одну модель: отказал с кодом, отличным от not_found.
+// Reply разбирает строку stdout CLI. done — CLI ответил на все запросы, поэтому Checks готов. more всегда пуст, потому
+// что все запросы уходят сразу. Строки, которые не отвечают на запросы обмена, Reply пропускает.
+//
+// Ошибка — CLI отказал на initialize, прислал ответ, который не разбирается, в нём нет входа или он не проверил хотя бы
+// одну модель: отказал с кодом, отличным от not_found.
 func (d *ModelDialog) Reply(line []byte) (more []string, done bool, err error) {
 	var r controlResponse
 	if json.Unmarshal(line, &r) != nil || r.Type != "control_response" {
@@ -114,7 +121,8 @@ func (d *ModelDialog) Reply(line []byte) (more []string, done bool, err error) {
 	return nil, true, nil
 }
 
-// Checks — ответы о моделях в порядке asked; nil, пока Reply не вернул done.
+// Checks возвращает ответы о моделях в том порядке, в котором их получил NewModelDialog, и nil, пока Reply не вернул
+// done.
 func (d *ModelDialog) Checks() []drivers.ModelCheck { return d.checks }
 
 type account struct {

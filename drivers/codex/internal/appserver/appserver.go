@@ -1,4 +1,4 @@
-// Package appserver — запросы к `codex app-server` и разбор его ответов.
+// Package appserver составляет запросы к `codex app-server` и разбирает его ответы. Процесс запускает пакет codex.
 package appserver
 
 import (
@@ -9,7 +9,8 @@ import (
 	"github.com/hakastein/smith/drivers"
 )
 
-// Handshake — сообщения, с которых начинается обмен с app-server; на первое он отвечает с id 1.
+// Handshake возвращает сообщения, с которых начинается любой обмен с app-server. Следующим запросам нужен id от 2,
+// потому что id 1 занимает initialize.
 func Handshake() []string {
 	return []string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"smith","version":"0"}}}`,
@@ -19,7 +20,8 @@ func Handshake() []string {
 
 const firstPageID = 3
 
-// ModelDialog — обмен с app-server о моделях: вход и каталог, страница за страницей.
+// ModelDialog — один обмен с app-server о моделях. app-server называет свой вход и отдаёт каталог моделей по страницам,
+// а ModelDialog сверяет с каталогом спрошенные модели.
 type ModelDialog struct {
 	asked       []drivers.Model
 	account     *accountResponse
@@ -29,12 +31,13 @@ type ModelDialog struct {
 	checks      []drivers.ModelCheck
 }
 
-// NewModelDialog — обмен о моделях asked.
+// NewModelDialog начинает обмен о моделях asked. Для каждого запуска app-server нужен свой обмен.
 func NewModelDialog(asked []drivers.Model) *ModelDialog {
 	return &ModelDialog{asked: asked, pageID: firstPageID}
 }
 
-// Requests — сообщения, которые app-server получает сразу.
+// Requests возвращает сообщения, которые app-server получает сразу после запуска. Следующие страницы каталога
+// запрашивает Reply.
 func (d *ModelDialog) Requests() []string {
 	return append(Handshake(),
 		`{"jsonrpc":"2.0","id":2,"method":"account/read","params":{}}`,
@@ -42,8 +45,10 @@ func (d *ModelDialog) Requests() []string {
 	)
 }
 
-// Reply принимает строку stdout. more — следующие сообщения, done — ответы собраны и Checks готов. Ошибка — app-server
-// ответил ошибкой, в нём нет входа или настроен собственный провайдер.
+// Reply разбирает строку stdout app-server. more — запрос следующей страницы каталога. done — app-server назвал вход и
+// отдал весь каталог, поэтому Checks готов. Строки, которые не отвечают на запросы обмена, Reply пропускает.
+//
+// Ошибка — app-server ответил ошибкой или без нужных данных, в нём нет входа или настроен собственный провайдер.
 func (d *ModelDialog) Reply(line []byte) (more []string, done bool, err error) {
 	var r rpcResponse
 	if json.Unmarshal(line, &r) != nil || r.ID == nil {
@@ -100,7 +105,8 @@ func (d *ModelDialog) Reply(line []byte) (more []string, done bool, err error) {
 	return nil, true, nil
 }
 
-// Checks — ответы о моделях в порядке asked; nil, пока Reply не вернул done.
+// Checks возвращает ответы о моделях в том порядке, в котором их получил NewModelDialog, и nil, пока Reply не вернул
+// done.
 func (d *ModelDialog) Checks() []drivers.ModelCheck { return d.checks }
 
 type rpcResponse struct {

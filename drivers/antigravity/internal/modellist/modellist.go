@@ -1,4 +1,5 @@
-// Package modellist разбирает список моделей, который печатает `agy models`.
+// Package modellist разбирает список моделей, который печатает `agy models`, и отвечает по нему, какие модели и усилия
+// примет agy. В строке списка стоят ID модели, табуляция и название. Процесс запускает пакет antigravity.
 package modellist
 
 import (
@@ -9,7 +10,6 @@ import (
 	"github.com/hakastein/smith/drivers"
 )
 
-// Уровни усилия в ID моделей agy по возрастанию: в этом порядке их перечисляет ModelCheck.Offered.
 var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 
 func splitLevel(id string) (base, level string) {
@@ -21,14 +21,15 @@ func splitLevel(id string) (base, level string) {
 	return id, ""
 }
 
-// Base — имя модели из её ID, без усилия.
+// Base возвращает имя модели из её ID без усилия: для gemini-4-neon-high это gemini-4-neon. ID без усилия возвращается
+// как есть.
 func Base(id string) string {
 	base, _ := splitLevel(id)
 	return base
 }
 
-// Check отвечает по stdout команды `agy models` о каждой модели из asked, в их порядке. Ошибка — в stdout нет ни
-// одного ID.
+// Check отвечает по stdout команды `agy models`, примет ли agy каждую модель и усилие из asked. Ответы возвращаются в
+// порядке asked. Ошибка — в stdout нет ни одного ID.
 func Check(stdout string, asked []drivers.Model) ([]drivers.ModelCheck, error) {
 	ids, err := parse(stdout)
 	if err != nil {
